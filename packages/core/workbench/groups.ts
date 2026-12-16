@@ -12,6 +12,8 @@ function classify(item: WorkbenchCard, agent?: WorkbenchAgent) {
   if (item.availability === "missing") return "sourceMissing";
   if (item.availability === "closed") return "sourceClosed";
   if (item.needs_product) return "chooseProduct";
+  if (item.collaboration && item.collaboration_version < item.version) return "reviewUpdate";
+  if (item.collaboration === "decision") return "dispute";
   if (item.question_id || item.question) return "question";
   if (item.status === "in_review" && (item.mine || !item.assignee_id)) return "acceptance";
   if (item.mine) return "assigned";
@@ -31,6 +33,8 @@ const reasonLanes: Record<Reason, WorkbenchLane> = {
   changedSource: "waiting",
   sourceMissing: "waiting",
   sourceClosed: "waiting",
+  dispute: "waiting",
+  reviewUpdate: "waiting",
   question: "waiting",
   chooseProduct: "waiting",
   acceptance: "waiting",
@@ -90,9 +94,15 @@ export function groupWork(board: WorkbenchBoard) {
   for (const [key, rows] of grouped) {
     const root = byId.get(key);
     if (!root) continue;
-    const children = rows.filter((item) => item.id !== key);
-    const agent = (item: WorkbenchCard) =>
-      item.assignee_type === "agent" ? team.get(item.assignee_id) : undefined;
+    const children = rows.filter((item) => {
+      if (item.id === key) return false;
+      const branch = item.product_parent ? item : byId.get(item.parent_id);
+      return !branch?.product_parent || branch.version === root.version;
+    });
+    const agent = (item: WorkbenchCard) => {
+      const turn = board.projects.find((p) => p.id === item.turn_project);
+      return item.assignee_type === "agent" ? team.get(turn?.lead_id || item.assignee_id) : undefined;
+    };
     const reasonOf = (item: WorkbenchCard) => classify(item, agent(item));
     let current = root;
     let reason: Reason = reasonOf(root);
@@ -109,9 +119,12 @@ export function groupWork(board: WorkbenchBoard) {
       }
     }
     if (root.category === "closed" && reason === "done") continue;
-    const project = projects.get(root.project_id) ?? "";
+    const project = [root.project_id, ...root.participants.filter((id) => id !== root.project_id)]
+      .map((id) => projects.get(id))
+      .filter(Boolean)
+      .join(" · ");
     const person = agent(current)?.name ?? "";
-    const search = rows
+    const search = [root, ...children]
       .flatMap((item) => [
         item.identifier,
         item.title,
@@ -120,6 +133,7 @@ export function groupWork(board: WorkbenchBoard) {
         productScope(item)?.school,
         agent(item)?.name,
         projects.get(item.project_id),
+        ...item.participants.map((id) => projects.get(id)),
       ])
       .join(" ")
       .toLowerCase();
@@ -140,7 +154,11 @@ export function groupWork(board: WorkbenchBoard) {
 
 export function filterWork(groups: WorkGroup[], project: string, search: string) {
   const term = search.trim().toLowerCase();
-  return groups.filter(
-    (g) => (!project || g.root.project_id === project) && (!term || g.search.includes(term)),
-  );
+  return groups.filter(({ root, search }) => {
+    const matches =
+      project === "collaboration"
+        ? Boolean(root.collaboration)
+        : !project || root.project_id === project || root.participants.includes(project);
+    return matches && (!term || search.includes(term));
+  });
 }

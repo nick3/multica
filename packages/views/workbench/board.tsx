@@ -72,7 +72,8 @@ function Card({
   const { root, current, children, person, reason, project } = row;
   const scope = productScope(root);
   const child = current.id !== root.id;
-  const target = paths.issueDetail(issueRouteRef(current));
+  const toRoot = root.collaboration && row.lane === "doing";
+  const target = paths.issueDetail(issueRouteRef(toRoot ? root : current));
   const href =
     reason === "question" && current.question_id ? target + "#comment-" + current.question_id : target;
   const question = current.question.replace(/\[.*?\]\(mention:\/\/member\/[\w-]+\)/g, "").trim();
@@ -112,13 +113,20 @@ function Card({
               )}
             </div>
           )}
+          {root.collaboration && (
+            <span className="flex items-center gap-1.5 text-label font-medium text-info">
+              <Layers className="size-3.5" />
+              {t(($) => $.workbench.collaboration)}
+              {root.collaboration === "discussion" && t(($) => $.workbench.discussing)}
+            </span>
+          )}
           {child && (
             <p className="flex gap-1.5 text-label text-muted-foreground">
               <CornerDownRight className="mt-0.5 size-3.5 shrink-0" />
               {current.title}
             </p>
           )}
-          {reason === "question" && question && (
+          {(reason === "question" || reason === "dispute") && question && (
             <p className="line-clamp-3 text-body wrap-anywhere text-muted-foreground">{question}</p>
           )}
         </div>
@@ -140,7 +148,7 @@ function Card({
             {progress}/{children.length}
           </span>
         )}
-        {child && (
+        {child && !toRoot && (
           <AppLink
             className={cn(linkClass, "relative ml-auto")}
             href={paths.issueDetail(issueRouteRef(root))}

@@ -36,11 +36,14 @@ func (h *Handler) workbenchChildID(r *http.Request, parentID, projectID pgtype.U
 	if err != nil {
 		return none, 0, nil, errors.New("cannot verify parent issue")
 	}
-	source, managed := cfg.sourceOf(parent)
+	source, managed := cfg.productSource(ctx, h.Queries, parent)
+	if _, coordinating := discussionOf(parent); coordinating || (productIssue(parent) && !managed) {
+		return none, 0, nil, errors.New("create design tasks under the current product assignment")
+	}
 	if !managed {
 		if parent.ParentIssueID.Valid {
 			root, err := h.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: parent.ParentIssueID, WorkspaceID: cfg.workspace})
-			if _, imported := cfg.sourceOf(root); err != nil || imported {
+			if _, imported := cfg.sourceOf(root); err != nil || imported || productIssue(root) {
 				return none, 0, nil, errors.New("attach design tasks directly to the source request")
 			}
 		}
@@ -59,7 +62,7 @@ func (h *Handler) workbenchChildID(r *http.Request, parentID, projectID pgtype.U
 	}
 	var metadata map[string]json.RawMessage
 	if len(cfg.products) > 0 {
-		decision, ok := cfg.productDecision(parent)
+		decision, ok := cfg.productDecision(parent, source)
 		if !ok || decision.Frame == "" || cfg.products[projectID].Lead != run.AgentID {
 			return none, 0, nil, errors.New("record the edition, source page and frame on this product request first")
 		}
@@ -97,7 +100,7 @@ func (h *Handler) existingWorkbenchChild(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-// Scope the guard to imported requests and their direct subtasks. An agent
+// Scope the guard to imported requests, product tasks and their designs. An agent
 // follows the published project workflow. A model output, stopped run or
 // cancelled child cannot substitute for an independent review.
 func (h *Handler) checkWorkbenchHandoff(r *http.Request, prev db.Issue, params *db.UpdateIssueParams, run *db.AgentTaskQueue, hand *workflowHandoff, touched bool) error {
@@ -112,6 +115,9 @@ func (h *Handler) checkWorkbenchHandoff(r *http.Request, prev db.Issue, params *
 	}
 	ctx := r.Context()
 	root := prev
+	if productIssue(prev) {
+		return h.checkProductTransition(r, prev, params, touched || reparented, hand)
+	}
 	if prev.ParentIssueID.Valid {
 		parent, err := h.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{WorkspaceID: cfg.workspace, ID: prev.ParentIssueID})
 		if err != nil {
@@ -119,12 +125,24 @@ func (h *Handler) checkWorkbenchHandoff(r *http.Request, prev db.Issue, params *
 		}
 		root = parent
 	}
-	source, managed := cfg.sourceOf(root)
+	source, managed := cfg.productSource(ctx, h.Queries, root)
+	if productIssue(root) && !managed {
+		return errors.New("the product assignment has expired")
+	}
 	if !managed {
 		return nil
 	}
+	d, coordinating := discussionOf(root)
+	if coordinating && (reparented || touched || prev.ParentIssueID.Valid || d.Version != source.Version || source.paused()) {
+		return errors.New("use the current collaboration and its product tasks")
+	}
 	product, assigned := cfg.products[params.ProjectID]
 	if !isMachineCredentialActor(r) && !middleware.IsPersonalAccessToken(ctx) {
+		if coordinating && moving && params.Status.String != "in_progress" && params.Status.String != "cancelled" {
+			if prev.Status != "in_review" || params.Status.String != "done" || !d.Report.Valid || cfg.checkDeliveries(ctx, h.Queries, root, d) != nil {
+				return errors.New("review all deliveries and the lead's report before accepting")
+			}
+		}
 		if moving && params.Status.String == "in_progress" && !prev.ParentIssueID.Valid {
 			if len(cfg.products) > 0 && (!assigned || product.Lead != params.AssigneeID || params.AssigneeType.String != "agent") {
 				return errors.New("select a product and use its current lead")
@@ -172,8 +190,20 @@ func (h *Handler) checkWorkbenchHandoff(r *http.Request, prev db.Issue, params *
 	if !terminal && hand == nil {
 		return errors.New("the target step needs an available handler")
 	}
-	decision, decided := cfg.productDecision(root)
-	if len(cfg.products) > 0 {
+	if coordinating && target == step.NextStatusKey {
+		team, err := h.discussionProducts(r)
+		if err != nil || !d.accepts(team) {
+			return errors.New("check access to the participating products")
+		}
+		if d.Phase != "reported" || !d.Report.Valid {
+			return errors.New("consolidate the product results on the main request first")
+		}
+		if err := cfg.checkDeliveries(ctx, h.Queries, root, d); err != nil {
+			return err
+		}
+	}
+	decision, decided := cfg.productDecision(root, source)
+	if len(cfg.products) > 0 && !coordinating {
 		if !assigned {
 			return errors.New("select a product before handing off")
 		}
@@ -181,7 +211,7 @@ func (h *Handler) checkWorkbenchHandoff(r *http.Request, prev db.Issue, params *
 			return errors.New("check the product and edition against the latest parent decision")
 		}
 		if prev.ParentIssueID.Valid && target == step.NextStatusKey {
-			if _, _, _, ok := cfg.authorizedDesign(root); !ok {
+			if _, _, _, ok := cfg.authorizedDesign(root, source); !ok {
 				return errors.New("verify the current edition and approved draft page before submitting a design")
 			}
 		}
@@ -189,28 +219,35 @@ func (h *Handler) checkWorkbenchHandoff(r *http.Request, prev db.Issue, params *
 			return errors.New("the product lead must record this version's edition and rationale before handoff")
 		}
 	}
-	if !prev.ParentIssueID.Valid && target == step.NextStatusKey {
-		children, err := h.Queries.ListChildIssues(ctx, prev.ID)
-		if err != nil {
-			return errors.New("cannot verify child review")
-		}
-		reviewed := false
-		for _, child := range children {
-			if child.ProjectID == root.ProjectID && scopeText(child) == scopeText(root) && child.Status == "done" {
-				reviewed = true
-			}
-			if child.WorkspaceID != cfg.workspace || issuestatus.Category(ctx, h.Queries, child.WorkspaceID, child.Status) != issuestatus.CategoryDone {
-				return errors.New("all subtasks must pass review before handing off the main request")
-			}
-		}
-		if len(cfg.products) > 0 && decision.Frame != "" && !reviewed {
-			return errors.New("review a design task for the current edition before handoff")
+	if !prev.ParentIssueID.Valid && target == step.NextStatusKey && !coordinating {
+		if err := h.checkProductReviews(ctx, h.Queries, prev, decision); err != nil {
+			return err
 		}
 	}
 	// A concurrent update must invalidate this decision, including during a
 	// batch move. Keep stricter preconditions supplied by the caller.
 	if !params.ExpectedRevision.Valid {
 		params.ExpectedRevision = pgtype.Int8{Int64: prev.Revision, Valid: true}
+	}
+	return nil
+}
+
+// A completed branch can be returned to the same PM by the lead. Reusing the
+// native issue keeps its history and starts a new design review round.
+func (h *Handler) checkProductTransition(r *http.Request, branch db.Issue, params *db.UpdateIssueParams, reassigned bool, hand *workflowHandoff) error {
+	cfg := h.Workbench
+	if reassigned || branch.Status != "done" || params.Status.String != "in_progress" || hand == nil ||
+		params.AssigneeType.String != "agent" || params.AssigneeID != cfg.products[branch.ProjectID].Lead {
+		return errors.New("return the reviewed result with issue collaborate deliver")
+	}
+	ctx := r.Context()
+	root, err := h.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{WorkspaceID: cfg.workspace, ID: branch.ParentIssueID})
+	source, ok := cfg.productSource(ctx, h.Queries, branch)
+	if err != nil || !ok || source.paused() || !cfg.currentRun(r, root, h.agentRunOnIssue(r, "agent", root)) {
+		return errors.New("only the current lead may return a product assignment")
+	}
+	if !params.ExpectedRevision.Valid {
+		params.ExpectedRevision = pgtype.Int8{Int64: branch.Revision, Valid: true}
 	}
 	return nil
 }

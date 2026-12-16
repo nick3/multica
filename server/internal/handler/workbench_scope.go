@@ -85,10 +85,9 @@ func (cfg *PersonalWorkbench) matchesDesign(s productScope, page string, draft b
 	return true
 }
 
-func (cfg *PersonalWorkbench) productDecision(root db.Issue) (productScope, bool) {
+func (cfg *PersonalWorkbench) productDecision(root db.Issue, source sourceState) (productScope, bool) {
 	var s productScope
-	source, ok := cfg.sourceOf(root)
-	if !ok || source.paused() || json.Unmarshal([]byte(scopeText(root)), &s) != nil || s.Project != uuidToString(root.ProjectID) || s.Version != source.Version || !validEdition(s.Edition, s.School) || s.Reason == "" {
+	if source.Key == "" || source.paused() || json.Unmarshal([]byte(scopeText(root)), &s) != nil || s.Project != uuidToString(root.ProjectID) || s.Version != source.Version || !validEdition(s.Edition, s.School) || s.Reason == "" {
 		return productScope{}, false
 	}
 	return s, cfg.schoolMatches(root, s) && (s.File == "" || cfg.matchesDesign(s, s.Page, false))
@@ -96,43 +95,43 @@ func (cfg *PersonalWorkbench) productDecision(root db.Issue) (productScope, bool
 
 // Only the live product lead on the request or on its independent review
 // can read the corresponding upstream assignment. No caller-supplied source.
-func (h *Handler) activeProductRequest(r *http.Request) (db.Issue, bool) {
+func (h *Handler) activeProductRequest(r *http.Request) (db.Issue, sourceState, bool) {
 	cfg := h.Workbench
 	ctx := r.Context()
 	id, err := util.ParseUUID(r.Header.Get("X-Task-ID"))
 	if err != nil || cfg == nil || ctxWorkspaceID(ctx) != uuidToString(cfg.workspace) || r.Header.Get("X-Actor-Source") != "task_token" {
-		return db.Issue{}, false
+		return db.Issue{}, sourceState{}, false
 	}
 	task, err := h.Queries.GetAgentTask(ctx, id)
 	if err != nil || !task.IssueID.Valid {
-		return db.Issue{}, false
+		return db.Issue{}, sourceState{}, false
 	}
 	current, err := h.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: task.IssueID, WorkspaceID: cfg.workspace})
 	if err != nil || !cfg.currentRun(r, current, &task) || cfg.products[current.ProjectID].Lead != task.AgentID {
-		return db.Issue{}, false
+		return db.Issue{}, sourceState{}, false
 	}
 	def, project, err := issueworkflow.ForProject(ctx, h.Queries, cfg.workspace, current.ProjectID)
 	if err != nil || def == nil || project.ArchivedAt.Valid || project.Visibility != "private" || project.LeadType.String != "agent" || project.LeadID != task.AgentID {
-		return db.Issue{}, false
+		return db.Issue{}, sourceState{}, false
 	}
 	step, ok := def.Step(current.Status)
 	if !ok || step.Handler.Type != issueworkflow.HandlerAgent || step.Handler.ID != uuidToString(task.AgentID) {
-		return db.Issue{}, false
+		return db.Issue{}, sourceState{}, false
 	}
 	root := current
-	if current.ParentIssueID.Valid {
+	if current.ParentIssueID.Valid && !productIssue(current) {
 		root, err = h.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: current.ParentIssueID, WorkspaceID: cfg.workspace})
 		if err != nil || root.ProjectID != current.ProjectID || step.NextStatusKey != "done" || scopeText(current) == "" || scopeText(current) != scopeText(root) {
-			return db.Issue{}, false
+			return db.Issue{}, sourceState{}, false
 		}
 	}
-	source, ok := cfg.sourceOf(root)
-	return root, ok && !source.paused() && root.Status == "in_progress" && root.AssigneeType.String == "agent" && root.AssigneeID == task.AgentID && !root.ParentIssueID.Valid
+	source, ok := cfg.productSource(ctx, h.Queries, root)
+	return root, source, ok && !source.paused() && root.Status == "in_progress" && root.AssigneeType.String == "agent" && root.AssigneeID == task.AgentID
 }
 
 func (h *Handler) WorkbenchAssignment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	root, ok := h.activeProductRequest(r)
+	root, source, ok := h.activeProductRequest(r)
 	if !ok {
 		writeError(w, 403, "need the current product assignment")
 		return
@@ -140,7 +139,6 @@ func (h *Handler) WorkbenchAssignment(w http.ResponseWriter, r *http.Request) {
 	if !h.requireProjectVisible(w, r, uuidToString(root.WorkspaceID), root.ProjectID, 404, "project not found") {
 		return
 	}
-	source, _ := h.Workbench.sourceOf(root)
 	org, item, ok := strings.Cut(source.Key, "/")
 	if !ok || org != h.Workbench.organization {
 		writeError(w, 403, "check the source organization")
@@ -183,7 +181,7 @@ func (h *Handler) SetWorkbenchScope(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid product decision")
 		return
 	}
-	root, ok := h.activeProductRequest(r)
+	root, _, ok := h.activeProductRequest(r)
 	if !ok {
 		writeError(w, 403, "only the assigned product lead can decide scope")
 		return
@@ -212,8 +210,9 @@ func (h *Handler) SetWorkbenchScope(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return row, err
 		}
-		source, ok := h.Workbench.sourceOf(row)
-		if !ok || source.paused() || source.Version != in.Version || row.ProjectID != root.ProjectID || row.AssigneeID != root.AssigneeID || row.AssigneeType.String != "agent" || row.Status != "in_progress" {
+		source, ok := h.Workbench.productSource(ctx, q, row)
+		_, coordinating := discussionOf(row)
+		if !ok || coordinating || source.paused() || source.Version != in.Version || row.ProjectID != root.ProjectID || row.AssigneeID != root.AssigneeID || row.AssigneeType.String != "agent" || row.Status != "in_progress" {
 			return row, errors.New("request changed")
 		}
 		if scopeText(row) == string(raw) {

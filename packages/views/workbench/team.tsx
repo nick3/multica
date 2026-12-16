@@ -172,6 +172,19 @@ export function Team({ board, wsId, offline }: { board: WorkbenchBoard; wsId: st
           ))}
         </div>
       </section>
+      {board.projects.filter((project) => project.product).length > 1 && (
+        <section className="space-y-2">
+          <AppLink
+            className="inline-flex items-center gap-2 text-title-sm font-semibold hover:underline"
+            href={paths.workbench("board") + "&project=collaboration"}
+          >
+            <Layers className="size-4" />
+            {t(($) => $.workbench.collaboration)}
+            <ChevronRight className="size-4 text-muted-foreground" />
+          </AppLink>
+          <p className="text-label text-muted-foreground">{t(($) => $.workbench.collaborationHint)}</p>
+        </section>
+      )}
       <div className="grid gap-7 @2xl:grid-cols-2">
         <section>
           <AppLink

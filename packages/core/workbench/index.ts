@@ -5,13 +5,16 @@ import {
   accessSchema,
   ackSchema,
   boardSchema,
+  collaborationSchema,
+  decisionSchema,
+  restartSchema,
   dispatchSchema,
   handoffSchema,
   parseWorkbench,
   type WorkbenchCard,
 } from "./schemas";
 export { productScope } from "./schemas";
-export type { WorkbenchBoard, WorkbenchCard, WorkbenchAgent } from "./schemas";
+export type { Collaboration, WorkbenchBoard, WorkbenchCard, WorkbenchAgent } from "./schemas";
 export { lanes, groupWork, filterWork, versionChanged, type WorkbenchLane, type WorkGroup } from "./groups";
 
 export const workbenchKeys = (wsId: string) => ["workbench", wsId] as const;
@@ -34,6 +37,36 @@ export const workbenchAccessOptions = (wsId: string, userId: string) =>
   readOptions(wsId, userId, "access", accessSchema);
 export const workbenchBoardOptions = (wsId: string, userId: string) =>
   readOptions(wsId, userId, "board", boardSchema);
+
+export const collaborationOptions = (wsId: string, userId: string, id: string) =>
+  readOptions(wsId, userId, "collaboration?id=" + encodeURIComponent(id), collaborationSchema);
+
+export async function restartCollaboration(item: WorkbenchCard) {
+  const raw = await api.request("/api/workbench/collaboration", {
+    method: "POST",
+    headers: { "X-Workbench-Request": "1" },
+    body: JSON.stringify({ id: item.id, revision: item.revision, version: item.version, action: "restart" }),
+  });
+  const result = parseWorkbench(raw, restartSchema, "collaboration");
+  if (!result) throw new Error("Unconfirmed restart");
+  return result.resumed;
+}
+
+export async function decideCollaboration(input: {
+  id: string;
+  revision: number;
+  version: number;
+  message: string;
+}) {
+  const raw = await api.request("/api/workbench/collaboration", {
+    method: "POST",
+    headers: { "X-Workbench-Request": "1" },
+    body: JSON.stringify({ ...input, action: "decide" }),
+  });
+  const result = parseWorkbench(raw, decisionSchema, "collaboration");
+  if (!result) throw new Error("Unconfirmed decision");
+  return result.trigger_outcomes.some((o) => ["queued", "deferred", "coalesced"].includes(o.status));
+}
 
 export async function setDispatch(input: { pilot: string; enabled: boolean }) {
   const raw = await api.request("/api/workbench/dispatch", {

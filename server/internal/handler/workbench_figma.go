@@ -68,12 +68,13 @@ func (h *Handler) SetWorkbenchDraft(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return row, err
 		}
-		source, managed := h.Workbench.sourceOf(row)
-		if !managed || row.Revision != req.Revision || row.ParentIssueID.Valid || (link != "" && (source.paused() || row.Status == "done" || row.Status == "cancelled")) {
+		source, managed := h.Workbench.productSource(ctx, q, row)
+		_, coordinating := discussionOf(row)
+		if !managed || row.Revision != req.Revision || (link != "" && (coordinating || source.paused() || row.Status == "done" || row.Status == "cancelled")) {
 			return row, errors.New("stale draft target")
 		}
 		if link != "" && len(h.Workbench.products) > 0 {
-			decision, ok := h.Workbench.productDecision(row)
+			decision, ok := h.Workbench.productDecision(row, source)
 			if !ok || decision.File != file || decision.Page == page || decision.Frame == page || req.Scope != scopeText(row) || !h.Workbench.matchesDesign(decision, page, true) {
 				return row, errors.New("wrong product, edition, school or draft page")
 			}
@@ -131,7 +132,7 @@ func (h *Handler) WorkbenchDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root, err := h.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: child.ParentIssueID, WorkspaceID: cfg.workspace})
-	source, managed := cfg.sourceOf(root)
+	source, managed := cfg.productSource(ctx, h.Queries, root)
 	if err != nil || !managed || source.paused() || root.ProjectID != child.ProjectID || root.Status != "in_progress" || root.AssigneeType.String != "agent" || root.AssigneeID == child.AssigneeID {
 		deny()
 		return
@@ -150,7 +151,7 @@ func (h *Handler) WorkbenchDraft(w http.ResponseWriter, r *http.Request) {
 		deny()
 		return
 	}
-	file, page, decision, ok := cfg.authorizedDesign(root)
+	file, page, decision, ok := cfg.authorizedDesign(root, source)
 	if !ok {
 		deny()
 		return
@@ -167,17 +168,16 @@ func (h *Handler) WorkbenchDraft(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, grant)
 }
 
-func (cfg *PersonalWorkbench) authorizedDesign(root db.Issue) (string, string, productScope, bool) {
-	source, ok := cfg.sourceOf(root)
+func (cfg *PersonalWorkbench) authorizedDesign(root db.Issue, source sourceState) (string, string, productScope, bool) {
 	grant, _ := parseIssueMetadata(root.Metadata)[draftKey].(string)
 	parts := strings.Split(grant, "/")
-	if !ok || source.paused() || len(parts) != 3 || parts[0] != strconv.FormatInt(source.Version, 10) || !pageIDRE.MatchString(parts[2]) {
+	if source.Key == "" || source.paused() || len(parts) != 3 || parts[0] != strconv.FormatInt(source.Version, 10) || !pageIDRE.MatchString(parts[2]) {
 		return "", "", productScope{}, false
 	}
 	if len(cfg.products) == 0 {
 		return parts[1], parts[2], productScope{}, true
 	}
-	decision, ok := cfg.productDecision(root)
+	decision, ok := cfg.productDecision(root, source)
 	if !ok || decision.File != parts[1] || decision.Page == parts[2] || decision.Frame == parts[2] || !cfg.matchesDesign(decision, parts[2], true) {
 		return "", "", productScope{}, false
 	}
@@ -188,7 +188,7 @@ func (cfg *PersonalWorkbench) authorizedDesign(root db.Issue) (string, string, p
 // without adding that file to any agent's permanent access list.
 func (h *Handler) WorkbenchDesignFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	root, ok := h.activeProductRequest(r)
+	root, source, ok := h.activeProductRequest(r)
 	if !ok {
 		writeError(w, 403, "need the current product assignment")
 		return
@@ -196,7 +196,7 @@ func (h *Handler) WorkbenchDesignFile(w http.ResponseWriter, r *http.Request) {
 	if !h.requireProjectVisible(w, r, uuidToString(root.WorkspaceID), root.ProjectID, 404, "project not found") {
 		return
 	}
-	file, _, _, ok := h.Workbench.authorizedDesign(root)
+	file, _, _, ok := h.Workbench.authorizedDesign(root, source)
 	if !ok {
 		writeError(w, 403, "confirm this edition's design file on the request first")
 		return

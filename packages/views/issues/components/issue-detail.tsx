@@ -4173,7 +4173,9 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
             />
           ) : null}
 
-          {!guest && issue.metadata?.["workbench.source"] && issue.status !== "done" && issue.status !== "cancelled" && (
+          {!guest && (issue.metadata?.["workbench.collaboration"] ||
+            ((issue.metadata?.["workbench.source"] || issue.metadata?.["workbench.product"]) &&
+              issue.status !== "done" && issue.status !== "cancelled")) && (
             <WorkbenchIssueActions key={issue.id} issue={issue} />
           )}
           {parentIssue && !issue.source_context && (

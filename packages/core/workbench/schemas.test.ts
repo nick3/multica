@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest";
-import { boardSchema, parseWorkbench, productScope } from "./schemas";
+import { boardSchema, collaborationSchema, decisionSchema, parseWorkbench, productScope } from "./schemas";
 import { groupWork, filterWork } from "./groups";
 
 const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
@@ -17,7 +17,7 @@ const issue = (n: number, props: Record<string, unknown> = {}) => ({
 const board = (cards: unknown[]) =>
   boardSchema.parse({
     cards,
-    projects: [{ id: id(400), title: "North" }],
+    projects: [{ id: id(400), title: "North" }, { id: id(401), title: "South" }],
     agents: [{ id: id(500), name: "Product", online: true }],
   });
 
@@ -91,6 +91,30 @@ describe("personal workbench", () => {
       issue(3, { availability: "closed", category: "done" }),
     ]);
     expect(groupWork(data).map((group) => group.reason)).toEqual(["sourceMissing", "sourceClosed", "done"]);
+  });
+  it("keeps one card across product filters and drops expired assignments from current progress", () => {
+    const data = board([
+      issue(1, {
+        source: "org/item", project_id: id(400), version: 2, collaboration: "decision",
+        collaboration_version: 2, participants: [id(400), id(401)], question: "Which revision?",
+      }),
+      issue(2, { parent_id: id(1), product_parent: id(1), version: 1, status: "blocked" }),
+      issue(3, { parent_id: id(2), question: "Expired question" }),
+    ]);
+    const groups = groupWork(data);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ reason: "dispute", lane: "waiting", children: [], project: "North · South" });
+    expect(filterWork(groups, "collaboration", "revision")).toHaveLength(1);
+    expect(filterWork(groups, "collaboration", "expired")).toHaveLength(0);
+    expect(filterWork(groups, id(401), "")).toHaveLength(1);
+    expect(filterWork(groups, id(402), "")).toHaveLength(0);
+    data.cards[0]!.version++;
+    expect(groupWork(data)[0]).toMatchObject({ reason: "reviewUpdate", lane: "waiting" });
+  });
+  it("rejects an incomplete discussion, an unrelated acknowledgement and unknown decision states", () => {
+    expect(parseWorkbench({ discussion: {} }, collaborationSchema, "collaboration")).toBeNull();
+    expect(parseWorkbench({ acknowledged: true }, decisionSchema, "collaboration")).toBeNull();
+    expect(parseWorkbench({ acknowledged: true, phase: "future" }, decisionSchema, "collaboration")).toBeNull();
   });
   it("retains orphans and tolerates bad parent references", () => {
     const data = board([

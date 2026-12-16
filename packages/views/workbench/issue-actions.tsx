@@ -19,6 +19,7 @@ import { Textarea } from "@multica/ui/components/ui/textarea";
 import { useT } from "../i18n";
 import { useWorkbenchAccess } from "./access";
 import { useBoard } from "./navigation";
+import { ProductDiscussion } from "./product-discussion";
 
 export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
   const { t } = useT("layout");
@@ -48,7 +49,11 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
   });
   if (!access.data?.enabled || access.isError || wsId !== issue.workspace_id) return null;
   const card = query.data?.cards.find((c) => c.id === issue.id);
-  if (!card?.source) return null;
+  if (!query.data || !card || (!card.source && !card.product_parent)) return null;
+  const parent = query.data?.cards.find((c) => c.id === card.product_parent);
+  if (card.product_parent && (!parent || parent.version !== card.version || versionChanged(parent) || parent.availability !== "open")) {
+    return <p className="my-3 text-label text-warning">{t(($) => $.workbench.reviewSource)}</p>;
+  }
   const current = query.data?.projects.find((p) => p.id === issue.project_id);
   const starting = issue.status === "backlog" && !issue.assignee_id;
   const chooseProduct = starting && (card.needs_product || current?.product);
@@ -76,7 +81,16 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
     (reply && draftRevision !== issue.revision);
   const disabled = !!stale || versionChanged(card) || action.isPending || query.isError;
   const scope = productScope(card);
-  const draft = (
+  const draft = card.collaboration ? (
+    <ProductDiscussion
+      wsId={wsId}
+      userId={access.userId}
+      card={card}
+      board={query.data}
+      refresh={refresh}
+      disabled={!!disabled}
+    />
+  ) : (
     <>
       {scope && (
         <div className="my-3 space-y-1 text-label wrap-anywhere">
@@ -105,7 +119,7 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
       )}
     </>
   );
-  if (!handoff) return draft;
+  if (!handoff || (card.collaboration && card.collaboration_version !== card.version)) return draft;
   const answer = reply.trim();
   const submit = (status: "in_progress" | "done") => {
     if (disabled || !issue.revision || !lead || !project?.workflow_id) return;

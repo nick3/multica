@@ -32,6 +32,11 @@ const card = z.object({
   source_hash: text,
   space_name: text,
   product_scope: text,
+  product_parent: text,
+  collaboration: text,
+  collaboration_version: number,
+  turn_project: text,
+  participants: z.array(z.uuid()).catch([]),
   needs_product: yes,
   revision: number,
   version: number,
@@ -101,6 +106,57 @@ export function productScope(card: WorkbenchCard) {
     return null;
   }
 }
+
+const contribution = z.object({
+  agent_id: z.uuid(),
+  rounds: number,
+  position: text,
+  work: text,
+});
+export const collaborationSchema = z.object({
+  id: z.uuid(),
+  root_id: z.uuid(),
+  version: z.number().int().positive(),
+  revision: z.number().int().positive(),
+  paused: z.boolean().catch(true),
+  discussion: z.object({
+    version: z.number().int().positive(),
+    thread: z.uuid(),
+    lead: z.uuid(),
+    turn: text,
+    phase: text,
+    members: z.record(z.uuid(), contribution),
+    consensus: text,
+    dependencies: text,
+    acceptance: text,
+    dispute: text,
+    decision: text,
+    report: text,
+  }),
+  messages: z.array(z.object({
+    id: z.uuid(),
+    author_id: z.uuid(),
+    author_type: text,
+    action: text,
+    content: z.string(),
+    created_at: text,
+  })),
+  tasks: z.array(z.object({
+    id: z.uuid(),
+    identifier: z.string().min(1),
+    title: text,
+    project_id: z.uuid(),
+    status: text,
+    delivery: text,
+  })),
+});
+export const restartSchema = z.object({ acknowledged: z.literal(true), resumed: z.boolean() });
+export const decisionSchema = z.object({
+  acknowledged: z.literal(true),
+  phase: z.literal("decided"),
+  trigger_outcomes: z.array(z.object({ status: text })).catch([]),
+});
+export type Collaboration = z.infer<typeof collaborationSchema>;
 
 export const accessSchema = z.object({ enabled: yes });
 export const dispatchSchema = z.object({ enabled: z.boolean() });

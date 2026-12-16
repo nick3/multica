@@ -2459,6 +2459,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/assignment", h.WorkbenchAssignment)
 				r.Get("/design-file", h.WorkbenchDesignFile)
 				r.Post("/scope", h.SetWorkbenchScope)
+				r.Get("/collaboration", h.WorkbenchCollaboration)
+				r.Post("/collaboration", h.SetWorkbenchCollaboration)
 				r.Get("/intake", h.WorkbenchIntakePlan)
 				r.Post("/candidates", h.SetWorkbenchCandidates)
 				r.Post("/intake", h.WorkbenchIntake)

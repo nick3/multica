@@ -109,16 +109,22 @@ function Content({
   const paths = useWorkspacePaths();
   const { replace, searchParams } = useNavigation();
   const [search, setSearch] = useState("");
-  const [project, setProject] = useState("");
+  const requested = searchParams.get("project");
+  const project = requested === "collaboration" ? requested : board.projects.find((p) => p.id === requested)?.id ?? "";
   const lane = view === "board" ? lanes.find((v) => v === searchParams.get("lane")) : undefined;
   const groups = useMemo(() => groupWork(board), [board]);
   const visible = filterWork(groups, project, search);
   const filtered = !!(project || search || lane);
-  const changeLane = (next: string) => replace(paths.workbench("board") + (next ? "&lane=" + next : ""));
+  const changeFilters = (nextProject: string, nextLane = "") => {
+    const query = new URLSearchParams();
+    if (nextProject) query.set("project", nextProject);
+    if (nextLane) query.set("lane", nextLane);
+    const base = paths.workbench(view);
+    replace(query.size ? base + (base.includes("?") ? "&" : "?") + query : base);
+  };
   const clear = () => {
-    setProject("");
     setSearch("");
-    if (lane) changeLane("");
+    if (project || lane) changeFilters("");
   };
   const wide = view === "board" && !lane;
   return (
@@ -138,9 +144,10 @@ function Content({
             className={selectClass}
             aria-label={t(($) => $.workbench.allProjects)}
             value={project}
-            onChange={(event) => setProject(event.target.value)}
+            onChange={(event) => changeFilters(event.target.value, lane)}
           >
             <option value="">{t(($) => $.workbench.allProjects)}</option>
+            <option value="collaboration">{t(($) => $.workbench.collaboration)}</option>
             {board.projects.map((row) => (
               <option key={row.id} value={row.id}>
                 {row.title}
@@ -152,7 +159,7 @@ function Content({
               className={selectClass}
               aria-label={t(($) => $.workbench.allStates)}
               value={lane ?? ""}
-              onChange={(event) => changeLane(event.target.value)}
+              onChange={(event) => changeFilters(project, event.target.value)}
             >
               <option value="">
                 {t(($) => $.workbench.allStates)} · {visible.length}

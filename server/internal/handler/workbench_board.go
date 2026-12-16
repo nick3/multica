@@ -21,6 +21,9 @@ WITH projects AS MATERIALIZED (
 ), visible AS MATERIALIZED (
     SELECT i.id, i.number, i.title, i.status, i.priority, i.project_id, i.parent_issue_id,
            i.assignee_type, i.assignee_id, i.revision, i.last_activity_at, i.updated_at,
+           i.metadata->>'workbench.product' AS product_parent,
+           CASE WHEN pg_input_is_valid(i.metadata->>'workbench.collaboration','jsonb')
+                THEN (i.metadata->>'workbench.collaboration')::jsonb END AS discussion,
            i.metadata->>'workbench.space_name' AS space_name, i.metadata->>'workbench.scope' AS product_scope,
            i.metadata->'workbench.source' AS source, i.metadata->'workbench.version' AS version,
            i.metadata->'workbench.observed' AS observed, i.metadata->>'workbench.availability' AS availability,
@@ -46,16 +49,24 @@ WITH projects AS MATERIALIZED (
            i.project_id, parent.id AS parent_id, i.assignee_type, i.assignee_id,
            COALESCE(i.assignee_type='member' AND i.assignee_id=$2,false) AS mine,
            i.revision, i.source, i.version, i.observed, i.availability, q.status AS run_status,
-           i.space_name, i.product_scope, coalesce(i.source IS NOT NULL AND i.status='backlog' AND i.project_id=$6::uuid,false) AS needs_product,
-           question.id AS question_id, COALESCE(left(question.content,320), i.pending_question) AS question,
+           i.space_name, i.product_scope, CASE WHEN parent.id::text=i.product_parent THEN i.product_parent END AS product_parent,
+           i.discussion->'version' AS collaboration_version,
+           i.discussion->>'phase' AS collaboration, turn.id AS turn_project,
+           CASE WHEN i.discussion IS NOT NULL THEN (SELECT jsonb_agg(p.id) FROM projects p
+                 WHERE i.discussion->'members' ? p.id::text) END AS participants,
+           coalesce(i.source IS NOT NULL AND i.status='backlog' AND i.project_id=$6::uuid,false) AS needs_product,
+           question.id AS question_id,
+           CASE WHEN i.discussion->>'phase'='decision' THEN i.discussion->>'dispute'
+                ELSE COALESCE(left(question.content,320), i.pending_question) END AS question,
            encode(sha256(convert_to(i.source::text,'UTF8')),'hex') AS source_hash,
            greatest(i.last_activity_at,i.updated_at,q.created_at,q.started_at,q.completed_at) AS updated_at
     FROM visible i
     LEFT JOIN visible parent ON parent.id=i.parent_issue_id
     LEFT JOIN issue_status s ON s.workspace_id=$1 AND s.key=i.status
+    LEFT JOIN projects turn ON turn.id::text=i.discussion->>'turn' AND turn.product
     LEFT JOIN LATERAL (
         SELECT t.status, t.created_at, t.started_at, t.completed_at FROM agent_task_queue t
-        WHERE t.issue_id=i.id AND t.agent_id=i.assignee_id AND i.assignee_type='agent'
+        WHERE t.issue_id=i.id AND t.agent_id=COALESCE(turn.lead_id,i.assignee_id) AND i.assignee_type='agent'
         ORDER BY (t.status IN ('queued','dispatched','running','waiting_local_directory','deferred')) DESC,
                  t.created_at DESC, t.id DESC LIMIT 1
     ) q ON true
