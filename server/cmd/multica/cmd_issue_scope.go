@@ -24,7 +24,7 @@ func init() {
 		_ = cmd.MarkFlagRequired(key)
 	}
 	cmd.MarkFlagsRequiredTogether("page", "frame")
-	issueCmd.AddCommand(cmd)
+	addWorkbenchIssueCommand(cmd)
 }
 
 func runIssueScope(cmd *cobra.Command, args []string) error {

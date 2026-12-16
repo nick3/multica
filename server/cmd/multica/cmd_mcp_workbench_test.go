@@ -16,6 +16,33 @@ import (
 	"github.com/multica-ai/multica/server/pkg/agent"
 )
 
+func TestWorkbenchExplicitJSON(t *testing.T) {
+	for _, name := range []string{"intake", "collaborate", "scope"} {
+		cmd, _, err := issueCmd.Find([]string{name})
+		if err != nil || cmd.Name() != name {
+			t.Fatalf("missing issue %s command", name)
+		}
+		flag := cmd.Flags().Lookup("output")
+		if flag == nil || flag.Value.Set("json") != nil || flag.Value.Set("xml") == nil {
+			t.Fatalf("issue %s should accept only explicit JSON output", name)
+		}
+	}
+}
+
+func TestWorkbenchRelatedToolScope(t *testing.T) {
+	for _, scope := range []yunxiao.Scope{{AllProjects: true}, {AllProjects: true, ReadRelated: true}, {TaskProject: "product"}} {
+		listed := false
+		for _, tool := range assignmentTools(scope) {
+			if tool["name"] == yunxiao.RelatedTool {
+				listed = true
+			}
+		}
+		if listed != scope.ReadRelated {
+			t.Fatal("unexpected related tool visibility")
+		}
+	}
+}
+
 func TestWorkbenchMCPHandshake(t *testing.T) {
 	// A discovery probe must negotiate a supported session. Advertising a
 	// stateless protocol to this client prevents it from loading any tools.

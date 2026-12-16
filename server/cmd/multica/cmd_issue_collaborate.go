@@ -31,7 +31,7 @@ func init() {
 	flags.StringArray("work", nil, "One short project-id=task title per product, including the lead")
 	flags.Int64("version", 0, "Current source version")
 	flags.Int64("revision", 0, "Current revision of the issue being acted on")
-	issueCmd.AddCommand(cmd)
+	addWorkbenchIssueCommand(cmd)
 }
 
 func runIssueCollaborate(cmd *cobra.Command, args []string) error {

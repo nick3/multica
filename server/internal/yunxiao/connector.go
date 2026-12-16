@@ -20,6 +20,7 @@ type Scope struct {
 	Account      string            `json:"account"`
 	Spaces       map[string]string `json:"spaces"`
 	AllProjects  bool              `json:"all_projects"`
+	ReadRelated  bool              `json:"read_related"`
 	TaskProject  string            `json:"task_project"`
 	Workspace    string            `json:"workspace"`
 	Server       string            `json:"server"`
@@ -35,6 +36,8 @@ func LoadScope(path string) (Scope, error) {
 		return scope, errors.New("configure the Codex executable, organization and account")
 	}
 	switch {
+	case scope.ReadRelated && !scope.AllProjects:
+		return scope, errors.New("related context requires the director's project discovery scope")
 	case scope.TaskProject != "":
 		if scope.AllProjects || len(scope.Spaces) > 0 || scope.Workspace == "" || scope.Server == "" {
 			return scope, errors.New("select only the assigned product and its workspace")
@@ -94,8 +97,9 @@ func (c *connector) checkTools() error {
 
 func (c *connector) read(method string, args map[string]any, dest any) error {
 	switch method {
-	case "get_current_user", "search_projects", "search_workitems", "get_work_item", "list_work_item_comments":
-		if !c.session.Tools[c.prefix+"."+method].Annotations.ReadOnlyHint {
+	case "get_current_user", "search_projects", "search_workitems", "get_work_item", "list_work_item_comments", "list_workitem_activities":
+		annotations := c.session.Tools[c.prefix+"."+method].Annotations
+		if !annotations.ReadOnlyHint || annotations.DestructiveHint {
 			return errors.New("a read-only Yunxiao connection is required")
 		}
 	default:

@@ -18,6 +18,7 @@ const (
 	ProjectsTool = "yunxiao_list_projects"
 	ListTool     = "yunxiao_list_assignments"
 	DetailTool   = "yunxiao_read_assignment"
+	RelatedTool  = "yunxiao_read_related"
 )
 
 var itemID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -132,11 +133,12 @@ func clip(value string, limit int) (string, bool) {
 }
 
 type arguments struct {
-	Space  string `json:"space"`
-	Item   string `json:"item"`
-	Page   int    `json:"page"`
-	Since  string `json:"updated_after"`
-	Offset int    `json:"offset"`
+	Space   string `json:"space"`
+	Item    string `json:"item"`
+	Page    int    `json:"page"`
+	Since   string `json:"updated_after"`
+	Offset  int    `json:"offset"`
+	Updated int64  `json:"updated,omitempty"`
 }
 
 func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
@@ -148,6 +150,9 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 	}
 	if in.Page == 0 {
 		in.Page = 1
+	}
+	if in.Updated != 0 && name != RelatedTool {
+		return nil, errors.New("updated is only valid for related context")
 	}
 	if c.Scope.TaskProject != "" {
 		if name != DetailTool || !itemID.MatchString(in.Item) || !c.allowedAssignment(in) {
@@ -172,6 +177,10 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 		if !itemID.MatchString(in.Item) || in.Page > 500 || in.Since != "" {
 			return nil, errors.New("use an assignment's stable item ID and a valid comment page")
 		}
+	case RelatedTool:
+		if !c.Scope.AllProjects || !c.Scope.ReadRelated || !itemID.MatchString(in.Item) || in.Updated <= 0 || in.Offset != 0 || in.Since != "" {
+			return nil, errors.New("use the director connection and the current assignment ID and version")
+		}
 	default:
 		return nil, errors.New("unsupported read operation")
 	}
@@ -188,6 +197,8 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 		result, err = c.list(in)
 	case DetailTool:
 		result, err = c.detail(in)
+	case RelatedTool:
+		result, err = c.related(in)
 	}
 	if err != nil {
 		c.Close()
@@ -247,16 +258,21 @@ func (c *Client) list(in arguments) (Page, error) {
 	return Page{Organization: c.Scope.Organization, Space: in.Space, Name: name, Items: items, Page: p.Page, Total: p.Total, HasMore: p.Page < p.TotalPages}, nil
 }
 
-func (c *Client) detail(in arguments) (any, error) {
+func (c *Client) readAssignment(in arguments) (assignment, error) {
 	params := map[string]any{"organizationId": c.Scope.Organization, "workItemId": in.Item}
 	var item assignment
 	if err := c.connection.read("get_work_item", params, &item); err != nil {
-		return nil, err
+		return assignment{}, err
 	}
 	if item.ID != in.Item {
-		return nil, errors.New("use the stable ID returned by the assignment list")
+		return assignment{}, errors.New("use the stable ID returned by the assignment list")
 	}
-	if err := item.check(c.Scope, in.Space); err != nil {
+	return item, item.check(c.Scope, in.Space)
+}
+
+func (c *Client) detail(in arguments) (any, error) {
+	item, err := c.readAssignment(in)
+	if err != nil {
 		return nil, err
 	}
 	text := []rune(item.Description)
@@ -276,7 +292,7 @@ func (c *Client) detail(in arguments) (any, error) {
 		result.NextOffset = end
 	}
 	const pageSize = 20
-	params["page"], params["perPage"] = in.Page, pageSize
+	params := map[string]any{"organizationId": c.Scope.Organization, "workItemId": in.Item, "page": in.Page, "perPage": pageSize}
 	var notes []struct {
 		ID       json.RawMessage `json:"id"`
 		Content  string          `json:"content"`

@@ -51,8 +51,9 @@ func TestInboxSuggestionsSeparateProductsAtOneSchool(t *testing.T) {
 		}
 	}
 	plan.Dispatch = true
+	scope.ReadRelated = true
 	report, model, err := reconcileAssignments(t.Context(), api, plan, scope, snapshot)
-	if err != nil || !model || len(calls) != 0 || strings.Count(report, "school/") != 4 || strings.Contains(report, "Exercise details") {
+	if err != nil || !model || len(calls) != 0 || strings.Count(report, "school/") != 4 || strings.Contains(report, "Exercise details") || !strings.Contains(report, yunxiao.RelatedTool) {
 		t.Fatal("director did not receive the exact new candidates")
 	}
 }

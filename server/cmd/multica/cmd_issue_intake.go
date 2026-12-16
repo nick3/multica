@@ -9,6 +9,18 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// Workbench commands always return JSON. Accept the same explicit format
+// used by the rest of the issue CLI and reject other formats before a write.
+func addWorkbenchIssueCommand(cmd *cobra.Command) {
+	cmd.Flags().Func("output", "Output format (json only)", func(format string) error {
+		if format != "json" {
+			return fmt.Errorf("expected --output json")
+		}
+		return nil
+	})
+	issueCmd.AddCommand(cmd)
+}
+
 // Intake deliberately uses a separate endpoint. An older server must reject
 // it instead of silently treating a retry as an ordinary create.
 func init() {
@@ -31,7 +43,7 @@ func init() {
 	for _, name := range []string{"organization", "space", "item", "updated", "project", "title"} {
 		_ = cmd.MarkFlagRequired(name)
 	}
-	issueCmd.AddCommand(cmd)
+	addWorkbenchIssueCommand(cmd)
 }
 
 func runIssueIntake(cmd *cobra.Command, _ []string) error {
