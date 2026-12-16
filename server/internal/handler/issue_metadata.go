@@ -158,6 +158,10 @@ func (h *Handler) SetIssueMetadataKey(w http.ResponseWriter, r *http.Request) {
 	r = h.withWakeupActor(r)
 	issueID := chi.URLParam(r, "id")
 	key := chi.URLParam(r, "key")
+	if h.Workbench != nil && isWorkbenchSourceKey(key) && ctxWorkspaceID(r.Context()) == uuidToString(h.Workbench.workspace) {
+		writeError(w, http.StatusForbidden, "import metadata is managed by the workbench")
+		return
+	}
 	if err := validateIssueMetadataKey(key); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -253,6 +257,10 @@ func (h *Handler) DeleteIssueMetadataKey(w http.ResponseWriter, r *http.Request)
 	r = h.withWakeupActor(r)
 	issueID := chi.URLParam(r, "id")
 	key := chi.URLParam(r, "key")
+	if h.Workbench != nil && isWorkbenchSourceKey(key) && ctxWorkspaceID(r.Context()) == uuidToString(h.Workbench.workspace) {
+		writeError(w, http.StatusForbidden, "import metadata is managed by the workbench")
+		return
+	}
 	if err := validateIssueMetadataKey(key); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

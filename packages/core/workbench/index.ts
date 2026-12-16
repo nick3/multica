@@ -1,108 +1,92 @@
 import { queryOptions } from "@tanstack/react-query";
 import type { z } from "zod";
 import { api } from "../api";
-import { createDraftStore } from "../drafts/create-draft-store";
 import {
   accessSchema,
-  appliedSchema,
+  ackSchema,
   boardSchema,
-  deliverySchema,
-  detailSchema,
-  documentSchema,
-  historySchema,
+  dispatchSchema,
+  handoffSchema,
   parseWorkbench,
-  publicationSchema,
+  type WorkbenchCard,
 } from "./schemas";
-
-export { lanes } from "./schemas";
-export type {
-  WorkbenchActivity,
-  WorkbenchBoard,
-  WorkbenchCard,
-  WorkbenchDelivery,
-  WorkbenchDetail,
-  WorkbenchLane,
-} from "./schemas";
+export type { WorkbenchBoard, WorkbenchCard, WorkbenchAgent } from "./schemas";
+export { lanes, groupWork, filterWork, versionChanged, type WorkbenchLane, type WorkGroup } from "./groups";
 
 export const workbenchKeys = (wsId: string) => ["workbench", wsId] as const;
 
-function readOptions<T>(
-  wsId: string,
-  path: string,
-  schema: z.ZodType<T>,
-  queryKey = [...workbenchKeys(wsId), path],
-) {
+function readOptions<T>(wsId: string, userId: string, path: string, schema: z.ZodType<T>) {
   return queryOptions({
-    queryKey,
+    queryKey: [...workbenchKeys(wsId), userId, path],
     queryFn: async ({ signal }) => {
-      const data = await api.request(`/api/workbench/${path}`, { signal });
-      const value = parseWorkbench(data, schema, path);
-      if (!value) throw new Error("Incomplete workbench response");
-      return value;
+      const raw = await api.request(`/api/workbench/${path}`, { signal });
+      const result = parseWorkbench(raw, schema, path);
+      if (!result) throw new Error("Incomplete workbench response");
+      return result;
     },
-    staleTime: path === "access" ? 60_000 : 8_000,
+    staleTime: path === "access" ? 60_000 : 4_000,
     retry: 1,
   });
 }
 
-export function workbenchAccessOptions(wsId: string, userId: string) {
-  return readOptions(wsId, "access", accessSchema, ["workbench-access", wsId, userId]);
-}
+export const workbenchAccessOptions = (wsId: string, userId: string) =>
+  readOptions(wsId, userId, "access", accessSchema);
+export const workbenchBoardOptions = (wsId: string, userId: string) =>
+  readOptions(wsId, userId, "board", boardSchema);
 
-export const workbenchBoardOptions = (wsId: string) => readOptions(wsId, "board", boardSchema);
-export const workbenchHistoryOptions = (wsId: string) => readOptions(wsId, "history", historySchema);
-export const workbenchDeliveryOptions = (wsId: string) => readOptions(wsId, "deliveries", deliverySchema);
-export const workbenchDetailOptions = (wsId: string, code: string, revision: string) =>
-  readOptions(wsId, `items/${encodeURIComponent(code)}`, detailSchema, [
-    ...workbenchKeys(wsId),
-    "item",
-    code,
-    revision,
-  ]);
-export const workbenchDocumentOptions = (wsId: string, code: string, index: number) =>
-  readOptions(wsId, `items/${encodeURIComponent(code)}/docs/${index}`, documentSchema);
-
-export function workbenchScreenOptions(wsId: string, path: string) {
-  return queryOptions({
-    queryKey: ["workbench-screen", wsId, path],
-    queryFn: ({ signal }) => api.workbenchScreen(path, signal),
-    staleTime: Infinity,
-    retry: 1,
-  });
-}
-
-export type CardChange = { code: string; rev: string } & (
-  | { action: "reply" | "note" | "flag"; text: string }
-  | { action: "star"; value: boolean }
-  | { action: "retry" | "accept" | "reopen" | "resolve" }
-);
-export type DeliveryChange =
-  | { action: "prepare"; code: string; kind: "test" }
-  | { action: "prepare"; code: string; kind: "design"; edition: string }
-  | { action: "approve" | "withdraw" | "check"; id: number; signature: string };
-
-async function submit<T>(path: string, body: object, schema: z.ZodType<T>) {
-  const data = await api.request(`/api/workbench/${path}`, {
+export async function setDispatch(input: { pilot: string; enabled: boolean }) {
+  const raw = await api.request("/api/workbench/dispatch", {
     method: "POST",
     headers: { "X-Workbench-Request": "1" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ autopilot_id: input.pilot, enabled: input.enabled }),
   });
-  const value = parseWorkbench(data, schema, path);
-  if (!value) throw new Error("Unconfirmed workbench action");
-  return value;
+  const result = parseWorkbench(raw, dispatchSchema, "dispatch");
+  if (result?.enabled !== input.enabled) throw new Error("Unconfirmed dispatch change");
 }
 
-export function changeWorkbenchCard({ code, ...body }: CardChange) {
-  return submit(`items/${encodeURIComponent(code)}`, body, appliedSchema);
+export async function setDraftPage(input: { id: string; revision: number; link: string }) {
+  const raw = await api.request("/api/workbench/draft", {
+    method: "POST",
+    headers: { "X-Workbench-Request": "1" },
+    body: JSON.stringify(input),
+  });
+  if (!parseWorkbench(raw, ackSchema, "draft")?.acknowledged) throw new Error("Unconfirmed draft page");
 }
 
-export function changeWorkbenchDelivery(body: DeliveryChange) {
-  return submit("deliveries", body, publicationSchema);
+export async function acknowledgeSource(item: WorkbenchCard) {
+  const raw = await api.request("/api/workbench/acknowledge", {
+    method: "POST",
+    headers: { "X-Workbench-Request": "1" },
+    body: JSON.stringify({ id: item.id, revision: item.revision, version: item.observed }),
+  });
+  const result = parseWorkbench(raw, ackSchema, "acknowledge");
+  if (!result?.acknowledged) throw new Error("Unconfirmed version");
 }
 
-// Preserve only the user's unsent review input. A new revision has a new key.
-export const useReviewDrafts = createDraftStore<Record<string, string>>({
-  storageKey: "workbench-review-drafts",
-  emptyData: {},
-  hasMeaningful: (data) => Object.values(data).some(Boolean),
-});
+// A single native issue write preserves the owner's answer in the description
+// history and enters the next workflow step at the exact revision they saw.
+export async function handoffRequest(input: {
+  id: string;
+  revision: number;
+  leadId: string;
+  status: "in_progress" | "done";
+  note?: string;
+  description?: string;
+}) {
+  const { id, revision, leadId, status, note, description } = input;
+  const raw = await api.request(`/api/issues/${id}`, {
+    method: "PUT",
+    headers: { "X-Workbench-Request": "1" },
+    body: JSON.stringify({ status, expected_revision: revision, handoff_note: note, description }),
+  });
+  const result = parseWorkbench(raw, handoffSchema, "handoff");
+  if (result?.id !== id || result.status !== status) throw new Error("Unconfirmed handoff");
+  if (status === "done") return "accepted";
+  if (
+    result.assignee_id !== leadId ||
+    !["queued", "deferred", "coalesced"].includes(result.run_outcome?.status ?? "")
+  ) {
+    return "checkDispatch";
+  }
+  return "handedOff";
+}

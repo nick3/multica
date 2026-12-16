@@ -1,0 +1,118 @@
+package handler
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+
+	"github.com/multica-ai/multica/server/internal/logger"
+)
+
+// Read in a single snapshot, including the parent links. The workbench is
+// only a view: no shadow issues, poller, cached task status or write queue.
+// Filter *before* linking children and joining discussions or run activity.
+// Keep credentials, agent instructions and run transcripts out of the view.
+const workbenchBoardQuery = `
+WITH projects AS MATERIALIZED (
+    SELECT p.id, p.title, p.workflow_id, p.lead_type, p.lead_id
+    FROM project p
+    WHERE p.workspace_id=$1 AND p.archived_at IS NULL
+      AND NOT (p.id = ANY(COALESCE($3::uuid[], '{}')))
+), visible AS MATERIALIZED (
+    SELECT i.id, i.number, i.title, i.status, i.priority, i.project_id, i.parent_issue_id,
+           i.assignee_type, i.assignee_id, i.revision, i.last_activity_at, i.updated_at,
+           i.metadata->'workbench.source' AS source, i.metadata->'workbench.version' AS version,
+           i.metadata->'workbench.observed' AS observed, i.metadata->>'workbench.availability' AS availability,
+           CASE WHEN i.status='in_review' AND i.assignee_id IS NULL THEN left(i.metadata->>'review_question',320) END AS pending_question
+    FROM issue i
+    WHERE i.workspace_id=$1 AND (i.project_id IS NULL OR i.project_id IN (SELECT id FROM projects))
+), team AS MATERIALIZED (
+    SELECT a.id, a.name, a.status, a.max_concurrent_tasks,
+           COALESCE(rt.status='online',false) AS online, activity.running, activity.queued,
+           (SELECT count(*) FROM agent_mcp_server m WHERE m.agent_id=a.id AND m.enabled) AS connections
+    FROM agent a LEFT JOIN agent_runtime rt ON rt.id=a.runtime_id AND rt.workspace_id=a.workspace_id
+    LEFT JOIN LATERAL (
+        SELECT count(*) FILTER (WHERE t.status IN ('dispatched','running')) AS running,
+               count(*) FILTER (WHERE t.status IN ('queued','deferred')) AS queued
+        FROM agent_task_queue t
+        WHERE t.agent_id=a.id AND t.status IN ('queued','dispatched','running','deferred')
+          AND (t.issue_id IS NULL OR t.issue_id IN (SELECT id FROM visible))
+    ) activity ON true
+    WHERE a.workspace_id=$1 AND a.archived_at IS NULL AND a.owner_id=$2
+), cards AS (
+    SELECT i.id, $4::text || '-' || i.number AS identifier, i.title, i.status, i.priority,
+           COALESCE(s.category,'started') AS category,
+           i.project_id, parent.id AS parent_id, i.assignee_type, i.assignee_id,
+           COALESCE(i.assignee_type='member' AND i.assignee_id=$2,false) AS mine,
+           i.revision, i.source, i.version, i.observed, i.availability, q.status AS run_status,
+           question.id AS question_id, COALESCE(left(question.content,320), i.pending_question) AS question,
+           encode(sha256(convert_to(i.source::text,'UTF8')),'hex') AS source_hash,
+           greatest(i.last_activity_at,i.updated_at,q.created_at,q.started_at,q.completed_at) AS updated_at
+    FROM visible i
+    LEFT JOIN visible parent ON parent.id=i.parent_issue_id
+    LEFT JOIN issue_status s ON s.workspace_id=$1 AND s.key=i.status
+    LEFT JOIN LATERAL (
+        SELECT t.status, t.created_at, t.started_at, t.completed_at FROM agent_task_queue t
+        WHERE t.issue_id=i.id AND t.agent_id=i.assignee_id AND i.assignee_type='agent'
+        ORDER BY (t.status IN ('queued','dispatched','running','waiting_local_directory','deferred')) DESC,
+                 t.created_at DESC, t.id DESC LIMIT 1
+    ) q ON true
+    LEFT JOIN LATERAL (
+        SELECT c.id,c.content FROM comment c
+        WHERE c.workspace_id=$1 AND c.issue_id=i.id AND c.author_type='agent'
+          AND c.resolved_at IS NULL AND c.deleted_at IS NULL
+          AND strpos(c.content,'(mention://member/' || $2::uuid::text || ')')>0
+          AND NOT EXISTS (
+              SELECT 1 FROM comment reply WHERE reply.workspace_id=$1 AND reply.issue_id=i.id
+                AND reply.parent_id=COALESCE(c.parent_id,c.id) AND reply.author_type='member'
+                AND reply.author_id=$2 AND reply.deleted_at IS NULL AND reply.created_at>c.created_at
+          )
+        ORDER BY c.created_at DESC, c.id DESC LIMIT 1
+    ) question ON true
+), automations AS (
+    SELECT a.id,a.title,a.status,a.assignee_id,a.execution_mode,a.last_run_at,a.id=$5 AS intake,
+        (SELECT min(t.next_run_at) FROM autopilot_trigger t WHERE t.autopilot_id=a.id AND t.enabled AND t.kind='schedule') AS next_run_at,
+        (SELECT r.status FROM autopilot_run r WHERE r.autopilot_id=a.id ORDER BY r.triggered_at DESC,r.id DESC LIMIT 1) AS last_status
+    FROM autopilot a WHERE a.workspace_id=$1 AND a.created_by_type='member' AND a.created_by_id=$2 AND a.status<>'archived'
+      AND (a.project_id IS NULL OR a.project_id IN (SELECT id FROM projects))
+), folders AS (
+    SELECT f.id,f.title FROM doc_folder f WHERE f.workspace_id=$1 AND f.owner_id=$2 AND f.visibility='private' AND f.parent_id IS NULL
+)
+SELECT jsonb_build_object(
+    'auto_dispatch',COALESCE((SELECT settings->>'workbench_dispatch' FROM workspace WHERE id=$1)=$5::uuid::text,false),
+    'cards',COALESCE((SELECT jsonb_agg(cards ORDER BY updated_at DESC,id) FROM cards),'[]'),
+    'projects',COALESCE((SELECT jsonb_agg(projects ORDER BY title,id) FROM projects),'[]'),
+    'agents',COALESCE((SELECT jsonb_agg(team ORDER BY name,id) FROM team),'[]'),
+    'automations',COALESCE((SELECT jsonb_agg(automations ORDER BY intake DESC,title,id) FROM automations),'[]'),
+    'folders',COALESCE((SELECT jsonb_agg(folders ORDER BY title,id) FROM folders),'[]')
+)`
+
+func (h *Handler) WorkbenchBoard(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	if !h.hasWorkbenchAccess(r) {
+		writeError(w, http.StatusForbidden, "workbench unavailable")
+		return
+	}
+	cfg := h.Workbench
+	hidden, ok := h.requestHiddenProjects(w, r, uuidToString(cfg.workspace))
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	prefix := h.getIssuePrefix(ctx, cfg.workspace)
+	var data json.RawMessage
+	tx, err := h.TxStarter.Begin(ctx)
+	if err == nil {
+		defer tx.Rollback(ctx)
+		err = tx.QueryRow(ctx, workbenchBoardQuery, cfg.workspace, cfg.owner, hidden.Param(), prefix, cfg.pilot).Scan(&data)
+	}
+	if err != nil {
+		if writeQueryCancellation(w, r, err) {
+			return
+		}
+		slog.Warn("read workbench", append(logger.RequestAttrs(r), "error", err)...)
+		writeError(w, http.StatusInternalServerError, "failed to load workbench")
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
+}

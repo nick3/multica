@@ -17,6 +17,7 @@ import { UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { Virtuoso, type ListRange, type VirtuosoHandle } from "react-virtuoso";
 import { useDefaultLayout, usePanelRef } from "react-resizable-panels";
 import { AppLink, useBackOrReplace } from "../../navigation";
+import { WorkbenchIssueActions } from "../../workbench/issue-actions";
 import { IssueRelationsSection } from "./issue-blockers";
 import { IssueDuplicateBanner, isDuplicateIssue } from "./issue-duplicates";
 import {
@@ -4172,6 +4173,9 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
             />
           ) : null}
 
+          {!guest && issue.metadata?.["workbench.source"] && issue.status !== "done" && issue.status !== "cancelled" && (
+            <WorkbenchIssueActions key={issue.id} issue={issue} />
+          )}
           {parentIssue && !issue.source_context && (
             <AppLink
               href={paths.issueDetail(issueRouteRef(parentIssue))}

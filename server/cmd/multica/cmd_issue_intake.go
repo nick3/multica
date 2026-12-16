@@ -1,0 +1,64 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/spf13/cobra"
+)
+
+// Intake deliberately uses a separate endpoint. An older server must reject
+// it instead of silently treating a retry as an ordinary create.
+func init() {
+	cmd := &cobra.Command{
+		Use: "intake", Short: "Import one external issue from a configured workbench automation", Args: cobra.NoArgs,
+		RunE: runIssueIntake,
+	}
+	f := cmd.Flags()
+	f.String("organization", "", "Stable source organization ID")
+	f.String("space", "", "Stable source project ID")
+	f.String("item", "", "Stable external item ID (not its display number)")
+	f.Int64("updated", 0, "Source update time in Unix milliseconds")
+	f.String("project", "", "Destination private project UUID")
+	f.String("title", "", "Issue title")
+	f.String("description", "", "Source details and reference links")
+	f.Bool("description-stdin", false, "Read source details from stdin")
+	f.String("description-file", "", "Read source details from a UTF-8 file in the working directory")
+	f.Bool("dispatch", false, "Enter the project's in-progress handoff on first import (default: backlog)")
+	for _, name := range []string{"organization", "space", "item", "updated", "project", "title"} {
+		_ = cmd.MarkFlagRequired(name)
+	}
+	issueCmd.AddCommand(cmd)
+}
+
+func runIssueIntake(cmd *cobra.Command, _ []string) error {
+	desc, _, err := resolveTextFlag(cmd, "description")
+	if err != nil {
+		return err
+	}
+	fields := cmd.Flags()
+	org, _ := fields.GetString("organization")
+	space, _ := fields.GetString("space")
+	item, _ := fields.GetString("item")
+	updated, _ := fields.GetInt64("updated")
+	project, _ := fields.GetString("project")
+	title, _ := fields.GetString("title")
+	dispatch, _ := fields.GetBool("dispatch")
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cli.APITimeout())
+	defer cancel()
+	body := map[string]any{
+		"organization": org, "space": space, "item": item, "updated": updated,
+		"project_id": project, "title": title, "description": desc, "dispatch": dispatch,
+	}
+	var result map[string]any
+	if err := client.PostJSON(ctx, "/api/workbench/intake", body, &result); err != nil {
+		return fmt.Errorf("intake: %w", err)
+	}
+	return cli.PrintJSON(os.Stdout, result)
+}

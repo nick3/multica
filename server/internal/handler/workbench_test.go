@@ -1,14 +1,12 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/testutil"
@@ -41,21 +39,21 @@ func TestWorkbenchOwnerOnly(t *testing.T) {
 	if h.hasWorkbenchAccess(other) || h.hasWorkbenchAccess(pat) || h.hasWorkbenchAccess(wrongWorkspace) {
 		t.Error("access escaped owner or workspace")
 	}
-	post := httptest.NewRequest(http.MethodPost, "/api/workbench/deliveries", strings.NewReader(`{"action":"approve"}`)).WithContext(req.Context())
+	post := httptest.NewRequest(http.MethodPost, "/api/workbench/acknowledge", strings.NewReader(`{}`)).WithContext(req.Context())
 	post.Header.Set("X-User-ID", testUserID)
 	post.Header.Set("Content-Type", "application/json")
 	post.Header.Set("X-Workbench-Request", "1")
 	post.AddCookie(&http.Cookie{Name: auth.AuthCookieName, Value: "session"})
 	post.Header.Set("Origin", "https://other.example.test")
 	rec := httptest.NewRecorder()
-	h.ServeWorkbench(rec, post)
+	h.AcknowledgeWorkbenchSource(rec, post)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("foreign origin: %d", rec.Code)
 	}
 	post.Header.Set("Origin", cfg.origin)
 	post.Header.Set("Authorization", "Bearer cli")
 	rec = httptest.NewRecorder()
-	h.ServeWorkbench(rec, post)
+	h.AcknowledgeWorkbenchSource(rec, post)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("bearer auth must not submit decisions: %d", rec.Code)
 	}
@@ -65,87 +63,464 @@ func TestWorkbenchOwnerOnly(t *testing.T) {
 	}
 }
 
-func TestWorkbenchPaths(t *testing.T) {
-	for _, path := range []string{"/sync", "/history", "/board", "/items/A-1/docs/0", "/items/A-1/../sync", "/screens/0/a.png", "//host", "/deliveries?op=approve"} {
-		if workbenchPath(http.MethodPost, path) != "" {
-			t.Error("unexpected write route", path)
-		}
-	}
-	if workbenchPath(http.MethodGet, "/sync") != "" || workbenchPath(http.MethodGet, "/items/DEMO-12/docs/0") != "/api/items/DEMO-12/docs/0" {
-		t.Error("read allowlist")
-	}
+func useWorkbenchForTest(t *testing.T, project, pilot string) *Handler {
+	t.Helper()
+	t.Setenv("FF_PERSONAL_WORKBENCH", "true")
+	h := testHandler
+	oldCfg, oldFlags := h.Workbench, h.FeatureFlags
+	t.Cleanup(func() { h.Workbench, h.FeatureFlags = oldCfg, oldFlags })
+	h.Workbench = &PersonalWorkbench{workspace: parseUUID(testWorkspaceID), owner: parseUUID(testUserID), origin: "https://example.test", pilot: parseUUID(pilot), routes: map[string]workbenchRoute{
+		"org/test":   {Project: parseUUID(project), Dispatch: true},
+		"other/test": {Project: parseUUID(project)},
+	}}
+	h.FeatureFlags = featureflag.NewService(featureflag.NewEnvProvider("FF_"))
+	return h
 }
 
-func TestWorkbenchProjectionSurvivesReconnectAndRenames(t *testing.T) {
-	ws, owner := parseUUID(testWorkspaceID), parseUUID(testUserID)
-	project := dbfx.Project(t, "Workbench", testutil.Cols{"visibility": "private"})
-	addProjectMemberRow(t, project, testUserID)
-	card := workbenchCard{Key: strings.Repeat("b", 64), ProjectKey: strings.Repeat("a", 64), Code: "DEMO-1", Title: "Example", Lane: "waiting"}
-	var online atomic.Bool
-	var payload atomic.Value
-	payload.Store(card)
-	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/board" {
-			t.Error("sync attempted another operation")
-			w.WriteHeader(400)
-			return
+func workbenchRequest(t *testing.T, path string, body any) *http.Request {
+	t.Helper()
+	req := newRequest("POST", path, body)
+	member := db.Member{WorkspaceID: parseUUID(testWorkspaceID), UserID: parseUUID(testUserID), Role: "owner"}
+	req = req.WithContext(middleware.SetMemberContext(t.Context(), testWorkspaceID, member))
+	req.Header.Set("Origin", "https://example.test")
+	req.Header.Set("X-Workbench-Request", "1")
+	req.AddCookie(&http.Cookie{Name: auth.AuthCookieName, Value: "session"})
+	return req
+}
+
+func readWorkbenchCard(t *testing.T, h *Handler, id string) map[string]any {
+	t.Helper()
+	req := workbenchRequest(t, "/api/workbench/board", nil)
+	req.Method = "GET"
+	var data struct {
+		Cards []map[string]any `json:"cards"`
+	}
+	testutil.Call(t, h.WorkbenchBoard, req).Want(200).JSON(&data)
+	for _, card := range data.Cards {
+		if card["id"] == id {
+			return card
 		}
-		if !online.Load() {
-			w.WriteHeader(503)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"cards": []any{payload.Load()}})
-	}))
-	defer source.Close()
-	client := source.Client()
-	client.Transport = workbenchTestTransport{target: source.URL, base: client.Transport}
-	cfg := &PersonalWorkbench{workspace: ws, owner: owner, origin: "https://example.test", projects: map[string]pgtype.UUID{card.ProjectKey: parseUUID(project)}, client: client}
-	h := &Handler{Workbench: cfg, Queries: testHandler.Queries, TxStarter: testPool, IssueService: testHandler.IssueService, Bus: testHandler.Bus}
-	sync := func() db.Issue {
+	}
+	return nil
+}
+
+func TestWorkbenchSourceVersion(t *testing.T) {
+	seedTestCatalog(t)
+	proj := dbfx.Project(t, "Visible", testutil.Cols{"visibility": "private"})
+	addProjectMemberRow(t, proj, testUserID)
+	h := useWorkbenchForTest(t, proj, testWorkspaceID)
+	in := workbenchIntakeRequest{Organization: "org", Space: "test", Item: "stable", Project: proj, Title: "Request", Updated: 100}
+	submit := func(in workbenchIntakeRequest, status int) IssueResponse {
 		t.Helper()
-		if err := h.syncWorkbench(t.Context()); err != nil {
-			t.Fatal(err)
+		req := workbenchRequest(t, "/api/workbench/intake", in)
+		var result IssueResponse
+		res := testutil.Call(t, h.WorkbenchIntake, req).Want(status)
+		if status < 300 {
+			res.JSON(&result)
 		}
-		item, err := h.Queries.GetIssueInWorkspace(t.Context(), db.GetIssueInWorkspaceParams{WorkspaceID: ws, ID: cfg.issueID(card.Key)})
-		if err != nil {
-			t.Fatal(err)
+		return result
+	}
+	first := submit(in, 201)
+	cleanupAutopilotChildIssue(t, first.ID)
+	if first.Status != "backlog" || first.AssigneeID != nil {
+		t.Fatal("inbox started work")
+	}
+	in.Title = "Renamed"
+	in.Dispatch = true
+	in.Updated = 200
+	second := submit(in, 200)
+	if second.ID != first.ID || second.Status != "backlog" || second.Title != first.Title {
+		t.Fatal("replacement overwrote a card")
+	}
+	acknowledge := func(id string, revision, version int64, want int) {
+		t.Helper()
+		req := workbenchRequest(t, "/api/workbench/acknowledge", map[string]any{"id": id, "revision": revision, "version": version})
+		testutil.Call(t, h.AcknowledgeWorkbenchSource, req).Want(want)
+	}
+	in.Updated = 201
+	third := submit(in, 200)
+	acknowledge(first.ID, second.Revision, 200, 409)
+	in.Updated = 199
+	if retry := submit(in, 200); retry.Revision != third.Revision {
+		t.Fatal("out-of-order delivery changed a newer version")
+	}
+	acknowledge(first.ID, third.Revision, 201, 200)
+	acknowledge(first.ID, third.Revision, 201, 409)
+	card := readWorkbenchCard(t, h, first.ID)
+	if card["version"] != float64(201) || card["observed"] != float64(201) || card["status"] != "backlog" {
+		t.Fatalf("acknowledgement: %v", card)
+	}
+	in.Dispatch, in.Updated, in.Availability = false, 201, "missing"
+	missing := submit(in, 200)
+	if retry := submit(in, 200); retry.Revision != missing.Revision || retry.Status != "backlog" {
+		t.Fatal("repeated absence updated or closed a card")
+	}
+	setPage := func(revision int64, want int) {
+		req := workbenchRequest(t, "/api/workbench/draft", map[string]any{"id": first.ID, "revision": revision, "link": "https://www.figma.com/design/exampleFile/?node-id=1-2"})
+		testutil.Call(t, h.SetWorkbenchDraft, req).Want(want)
+	}
+	setPage(missing.Revision, 409)
+	in.Availability, in.Updated = "open", 200
+	submit(in, 200)
+	if readWorkbenchCard(t, h, first.ID)["availability"] != "missing" {
+		t.Fatal("stale recovery released a hold")
+	}
+	in.Updated = 201
+	open := submit(in, 200)
+	setPage(open.Revision, 200)
+	in.Availability, in.Updated = "closed", 202
+	closed := submit(in, 200)
+	if closed.Status != "backlog" || readWorkbenchCard(t, h, first.ID)["availability"] != "closed" {
+		t.Fatal("closed upstream must await local review")
+	}
+	setPage(closed.Revision, 409)
+	in.Availability, in.Dispatch = "", true
+	in.Organization = "outside"
+	submit(in, 403)
+	in.Organization = "other"
+	submit(in, 403)
+	in.Dispatch = false
+	other := submit(in, 201)
+	cleanupAutopilotChildIssue(t, other.ID)
+	if first.ID == other.ID {
+		t.Fatal("cross-organization collision")
+	}
+	hidden := dbfx.Project(t, "Hidden", testutil.Cols{"visibility": "private"})
+	dbfx.Exec(t, `UPDATE issue SET project_id=$1 WHERE id=$2`, hidden, other.ID)
+	if readWorkbenchCard(t, h, other.ID) != nil {
+		t.Fatal("private project leaked")
+	}
+	submit(in, 409)
+}
+
+func TestWorkbenchBindExistingIssue(t *testing.T) {
+	seedTestCatalog(t)
+	project := dbfx.Project(t, "Private", testutil.Cols{"visibility": "private"})
+	addProjectMemberRow(t, project, testUserID)
+	h := useWorkbenchForTest(t, project, testWorkspaceID)
+	id := uuidToString(h.Workbench.issueID("org/existing"))
+	dbfx.Issue(t, "Original", testutil.Cols{"id": id, "status": "in_review", "project_id": project, "metadata": `{"review_question":"Which version?"}`})
+	in := workbenchIntakeRequest{Organization: "org", Space: "test", Item: "existing", Project: project, Title: "Ignored", Updated: 101, Dispatch: true}
+	var issue IssueResponse
+	for range 2 {
+		testutil.Call(t, h.WorkbenchIntake, workbenchRequest(t, "/api/workbench/intake", in)).Want(200).JSON(&issue)
+		if issue.ID != id || issue.AssigneeID != nil || issue.Status != "in_review" || issue.Title != "Original" {
+			t.Fatal("binding changed an existing issue")
 		}
-		return item
 	}
-	online.Store(true)
-	first := sync()
-	if first.AssigneeID.Valid || first.Status != "in_review" || first.ProjectID != parseUUID(project) {
-		t.Fatal("unexpected assignment or mapping")
+	card := readWorkbenchCard(t, h, id)
+	if card["question"] != "Which version?" || card["source"] != "org/existing" || card["version"] != float64(101) || len(card["source_hash"].(string)) != 64 {
+		t.Fatal("missing original question or source URL")
 	}
-	if again := sync(); again.ID != first.ID || again.Revision != first.Revision {
-		t.Error("replay made a change")
-	}
-	online.Store(false)
-	if h.syncWorkbench(t.Context()) == nil || len(cfg.native.Load().Refs) != 1 {
-		t.Error("disconnect lost projection")
-	}
-	card.Code = "DEMO-2"
-	card.Lane = "done"
-	payload.Store(card)
-	online.Store(true)
-	last := sync()
-	if last.Number != first.Number || last.Status != "done" || !strings.Contains(last.Title, card.Code) {
-		t.Error("rename created another issue or lost status")
-	}
-	removeProjectMemberRow(t, project, testUserID)
-	if h.syncWorkbench(t.Context()) == nil || len(cfg.native.Load().Refs) != 0 {
-		t.Error("projection survived loss of project access")
+	for _, key := range []string{sourceKey, sourceSpace, sourceObserved, sourceVersion, sourceAvailability, draftKey} {
+		req := workbenchRequest(t, "/api/issues/"+id+"/metadata/"+key, map[string]any{"value": "replaced"})
+		req = withURLParam(withURLParam(req, "id", id), "key", key)
+		testutil.Call(t, h.SetIssueMetadataKey, req).Want(403)
+		testutil.Call(t, h.DeleteIssueMetadataKey, req).Want(403)
 	}
 }
 
-type workbenchTestTransport struct {
-	target string
-	base   http.RoundTripper
-}
-
-func (tr workbenchTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	target, err := http.NewRequestWithContext(req.Context(), req.Method, tr.target+req.URL.Path, req.Body)
+// This probe substitutes deterministic actor actions for the LLM. PostgreSQL,
+// dispatch, claim, role bindings, private project, updates and wakeups are real.
+func TestWorkbenchAutomationHandoffs(t *testing.T) {
+	seedTestCatalog(t)
+	runtimeID := dbfx.Runtime(t, "test daemon")
+	director := dbfx.Agent(t, "dispatch", runtimeID)
+	pm := dbfx.Agent(t, "product manager", runtimeID)
+	ux := dbfx.Agent(t, "designer", runtimeID)
+	wsServer := createWorkspaceMcpServerForTest(t, "yunxiao_read", `{"url":"https://intake.invalid/mcp"}`)
+	addAgentMcpServerForTest(t, director, wsServer)
+	pilotID := createWebhookTestAutopilot(t, director, "active", "run_only")
+	trigger := dbfx.Insert(t, "autopilot_trigger", testutil.Cols{
+		"autopilot_id": pilotID, "kind": "schedule", "enabled": true,
+		"created_by_type": "member", "created_by_id": testUserID,
+		"published_by_type": "member", "published_by_id": testUserID,
+		"cron_expression": "*/15 9-18 * * 1-5", "timezone": "Asia/Shanghai",
+	})
+	pilot, err := testHandler.Queries.GetAutopilot(t.Context(), parseUUID(pilotID))
 	if err != nil {
-		return nil, err
+		t.Fatal(err)
 	}
-	return tr.base.RoundTrip(target)
+	instant := time.Now().UTC().Truncate(time.Minute)
+	run, err := testHandler.AutopilotService.DispatchAutopilotForPlan(t.Context(), pilot, parseUUID(trigger), "schedule", nil, instant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := testHandler.AutopilotService.DispatchAutopilotForPlan(t.Context(), pilot, parseUUID(trigger), "schedule", nil, instant)
+	if err == nil && (replay.ID != run.ID || replay.TaskID != run.TaskID) {
+		t.Fatal("replay created extra dispatch")
+	}
+	t.Log("dispatch retry reused the run and the task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.IssueID.Valid || !run.TaskID.Valid {
+		t.Fatalf("unexpected dispatch: %s", run.Status)
+	}
+	claim, body := claimTaskByRuntimeForTest(t, runtimeID)
+	if claim == nil || claim.ID != uuidToString(run.TaskID) || !strings.Contains(body, "https://intake.invalid/mcp") {
+		t.Fatal("unexpected run_only claim or missing mock binding")
+	}
+	t.Log("schedule dispatched a run without issue and included the bound mock MCP")
+	begin := func(task string) {
+		t.Helper()
+		req := newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+task+"/start", nil)
+		testutil.Call(t, testHandler.StartTask, withURLParam(req, "taskId", task)).Want(http.StatusOK)
+	}
+	begin(claim.ID)
+
+	project := dbfx.Project(t, "Test Product", testutil.Cols{"visibility": "private", "lead_type": "agent", "lead_id": pm})
+	addProjectMemberRow(t, project, testUserID)
+	custom := func(name string) map[string]any {
+		return map[string]any{"new_status": map[string]any{"name": name, "category": "started"}}
+	}
+	steps := []map[string]any{{"status_key": "backlog"}, {"status_key": "in_progress"}, custom("Design"), custom("Product review"), custom("Summary"), {"status_key": "in_review"}, {"status_key": "blocked"}}
+	wf := createTestWorkflowSteps(t, "Product delivery", steps)
+	setProjectWorkflow(t, project, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
+	design, review, report := wf.Steps[3].StatusKey, wf.Steps[4].StatusKey, wf.Steps[5].StatusKey
+	bind := func(key, kind, id, next, back string) {
+		data := map[string]any{"handler": map[string]any{"type": kind, "id": id}, "instructions": "Process this step", "next_status_key": next, "back_status_key": back}
+		setWorkflowHandoff(t, wf.ID, key, data).Want(http.StatusOK)
+	}
+	bind("in_progress", "agent", pm, report, "")
+	bind(design, "agent", ux, review, "")
+	bind(review, "agent", pm, "done", design)
+	bind(report, "agent", director, "in_review", "todo")
+	bind("in_review", "member", testUserID, "", "")
+	create := func(agentID, taskID, title, state, parent string) string {
+		t.Helper()
+		data := map[string]any{"title": title, "status": state}
+		if parent == "" {
+			data["project_id"] = project
+		} else {
+			data["parent_issue_id"] = parent
+		}
+		req := newRequest("POST", "/api/issues?workspace_id="+testWorkspaceID, data)
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", agentID)
+		req.Header.Set("X-Task-ID", taskID)
+		var result IssueResponse
+		testutil.Call(t, testHandler.CreateIssue, req).Want(http.StatusCreated).JSON(&result)
+		cleanupAutopilotChildIssue(t, result.ID)
+		return result.ID
+	}
+	start := func(issue, agent, state string) string {
+		t.Helper()
+		actual, kind, owner := issueStatusAndAssignee(t, issue)
+		if actual != state || kind != "agent" || owner != agent {
+			t.Fatalf("unexpected state=%s, kind=%s, intended assignee=%v", actual, kind, owner == agent)
+		}
+		var count int
+		dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND status='queued'`, issue).Scan(&count)
+		if count != 1 {
+			t.Fatalf("queued %d instead of 1 for %s", count, state)
+		}
+		var task string
+		dbfx.QueryRow(t, `SELECT id::text FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2 AND status='queued' AND originator_user_id=$3`, issue, agent, testUserID).Scan(&task)
+		actualClaim, claimBody := claimTaskByRuntimeForTest(t, runtimeID)
+		if actualClaim == nil || actualClaim.ID != task {
+			t.Fatalf("missing or wrong claim for %s", state)
+		}
+		if strings.Contains(claimBody, "https://intake.invalid/mcp") != (agent == director) {
+			t.Fatal("unexpected mock MCP access")
+		}
+		begin(task)
+		t.Logf("%s: assignee and one queued task verified", state)
+		return task
+	}
+	finish := func(task string) {
+		t.Helper()
+		result := completeTaskViaHandler(t, task, "Simulated output")
+		if result.Code != 200 {
+			t.Fatalf("completion failed: %d", result.Code)
+		}
+	}
+	move := func(issue, agent, task, state string) {
+		t.Helper()
+		agentUpdateIssue(t, issue, agent, task, map[string]any{"status": state}).Want(http.StatusOK)
+		finish(task)
+	}
+	h := useWorkbenchForTest(t, project, pilotID)
+	h.Workbench.director = parseUUID(director)
+	intake := func(item, title, taskID string, want int) IssueResponse {
+		t.Helper()
+		req := workbenchRequest(t, "/api/workbench/intake", workbenchIntakeRequest{Organization: "org", Space: "test", Item: item, Title: title, Project: project, Updated: 100, Dispatch: true})
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", director)
+		req.Header.Set("X-Task-ID", taskID)
+		var issue IssueResponse
+		res := testutil.Call(t, h.WorkbenchIntake, req).Want(want)
+		if want < 300 {
+			res.JSON(&issue)
+		}
+		return issue
+	}
+	intake("source-1", "Rejected", testUserID, 403)
+	intake("source-1", "Inbox-only mode", claim.ID, 403)
+	setDispatch := func(enabled bool) {
+		t.Helper()
+		req := workbenchRequest(t, "/api/workbench/dispatch", map[string]any{"autopilot_id": pilotID, "enabled": enabled})
+		testutil.Call(t, h.SetWorkbenchDispatch, req).Want(200)
+	}
+	original, err := h.Queries.GetWorkspace(t.Context(), h.Workbench.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := h.Queries.UpdateWorkspace(t.Context(), db.UpdateWorkspaceParams{ID: original.ID, Settings: original.Settings}); err != nil {
+			t.Error(err)
+		}
+	}()
+	checkSettings := func(in string, expected bool) {
+		req := workbenchRequest(t, "/api/workspaces/"+testWorkspaceID, nil)
+		if _, err := h.updateWorkspaceSettings(req, db.UpdateWorkspaceParams{ID: original.ID, Settings: []byte(in)}); err != nil || h.dispatchEnabled(req) != expected {
+			t.Fatalf("ordinary settings changed dispatch: %v", err)
+		}
+	}
+	checkSettings(`{"workbench_dispatch":"`+pilotID+`"}`, false)
+	setDispatch(true)
+	checkSettings(`{}`, true)
+	defer setDispatch(false)
+	root := intake("source-1", "Simulated product request", claim.ID, 201).ID
+	cleanupAutopilotChildIssue(t, root)
+	if replay := intake("source-1", "New title", claim.ID, 200); replay.ID != root {
+		t.Fatal("duplicate dispatch")
+	}
+	plain := intake("source-2", "Simulated product request", claim.ID, 201).ID
+	cleanupAutopilotChildIssue(t, plain)
+	planReq := workbenchRequest(t, "/api/workbench/intake", nil)
+	planReq.Method = "GET"
+	planReq.Header.Set("X-Actor-Source", "task_token")
+	planReq.Header.Set("X-Agent-ID", director)
+	planReq.Header.Set("X-Task-ID", claim.ID)
+	var scan struct {
+		Dispatch bool                      `json:"auto_dispatch"`
+		Known    map[string]int64          `json:"known"`
+		Routes   map[string]workbenchRoute `json:"routes"`
+	}
+	testutil.Call(t, h.WorkbenchIntakePlan, planReq).Want(200).JSON(&scan)
+	if !scan.Dispatch || scan.Known["org/source-1"] != 100 || !scan.Routes["org/test"].Dispatch {
+		t.Fatal("incorrect intake plan")
+	}
+	finish(claim.ID)
+	testutil.Call(t, h.WorkbenchIntakePlan, planReq).Want(403)
+	intake("source-3", "Rejected", claim.ID, 403)
+	initial := start(root, pm, "in_progress")
+	requestAsPM := func(path string, data map[string]any) *http.Request {
+		req := newRequest("POST", path, data)
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", pm)
+		req.Header.Set("X-Task-ID", initial)
+		return req
+	}
+	batch := requestAsPM("/api/issues/batch-update", map[string]any{"issue_ids": []string{root}, "updates": map[string]any{"status": "done"}})
+	var skipped batchUpdateTestResponse
+	testutil.Call(t, h.BatchUpdateIssues, batch).Want(200).JSON(&skipped)
+	if skipped.Updated != 0 || resultFor(t, skipped, root).Code != "workflow_rejected" {
+		t.Fatal("batch accepted an agent's terminal move")
+	}
+	moveReq := requestAsPM("/api/issues/"+root+"/move", map[string]any{"status": "done", "before_id": nil, "after_id": nil})
+	testutil.Call(t, h.MoveIssue, withURLParam(moveReq, "id", root)).Want(http.StatusConflict)
+	agentUpdateIssue(t, root, pm, initial, map[string]any{"status": "done"}).Want(http.StatusConflict)
+	agentUpdateIssue(t, root, pm, initial, map[string]any{"status": "in_review"}).Want(http.StatusConflict)
+	ask := postAgentComment(t, root, pm, initial, map[string]any{"content": "[@Owner](mention://member/" + testUserID + ") Which scenario?"})
+	finish(initial)
+	if pendingTaskCountForAgentIssue(t, root, pm) != 0 {
+		t.Fatal("question restarted PM prematurely")
+	}
+	if card := readWorkbenchCard(t, h, root); card["question_id"] != ask.ID {
+		t.Fatalf("question not surfaced: %v", card)
+	}
+	postCommentForTriggerPreviewTest(t, root, map[string]any{"content": "Simulated scope information", "parent_id": ask.ID})
+	if card := readWorkbenchCard(t, h, root); card["question_id"] != nil {
+		t.Error("answered question still open")
+	}
+	move(plain, pm, start(plain, pm, "in_progress"), report)
+	plan := start(root, pm, "in_progress")
+	child := create(pm, plan, "Simulated design", design, root)
+	delegate := func(state string, want int) {
+		req := newRequest("POST", "/api/issues?workspace_id="+testWorkspaceID, map[string]any{"parent_issue_id": root, "title": "Retry", "status": state})
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", pm)
+		req.Header.Set("X-Task-ID", plan)
+		res := testutil.Call(t, h.CreateIssue, req).Want(want)
+		if want == 200 {
+			var issue IssueResponse
+			res.JSON(&issue)
+			if issue.ID != child {
+				t.Fatal("retry duplicated design")
+			}
+		}
+	}
+	delegate(design, 200)
+	grant := workbenchRequest(t, "/api/workbench/draft", map[string]any{
+		"id": root, "revision": readWorkbenchCard(t, h, root)["revision"],
+		"link": "https://www.figma.com/design/exampleFile/Draft?node-id=1-2",
+	})
+	testutil.Call(t, h.SetWorkbenchDraft, grant).Want(200)
+	delegate(design, 200)
+	revoke := workbenchRequest(t, "/api/workbench/draft", map[string]any{
+		"id": root, "revision": readWorkbenchCard(t, h, root)["revision"], "link": "",
+	})
+	testutil.Call(t, h.SetWorkbenchDraft, revoke).Want(200)
+	delegate("done", 409)
+	delegate(review, 409)
+	agentUpdateIssue(t, root, pm, plan, map[string]any{"status": report}).Want(http.StatusConflict)
+	finish(plan)
+	delegate(design, 403)
+	move(plain, director, start(plain, director, report), "in_review")
+	if plainState, plainKind, plainOwner := issueStatusAndAssignee(t, plain); plainState != "in_review" || plainKind != "member" || plainOwner != testUserID {
+		t.Fatal("plain branch needs human review")
+	}
+	t.Log("non-UI work bypassed design and reached owner")
+	if card := readWorkbenchCard(t, h, child); card["parent_id"] != root {
+		t.Fatal("child lost its parent")
+	}
+	firstDesign := start(child, ux, design)
+	checkDraft := func(task, agent string, want int) {
+		t.Helper()
+		req := workbenchRequest(t, "/api/workbench/draft", nil)
+		req.Method = "GET"
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", agent)
+		req.Header.Set("X-Task-ID", task)
+		res := testutil.Call(t, h.WorkbenchDraft, req).Want(want)
+		if want == 200 {
+			var data struct{ Issue, File, Page string }
+			res.JSON(&data)
+			if data.Issue != child || data.File != "exampleFile" || data.Page != "1:2" {
+				t.Fatal("draft grant lost its source or destination")
+			}
+		}
+	}
+	checkDraft(firstDesign, ux, 403)
+	setPage := func(link string, revision int64, want int) {
+		t.Helper()
+		req := workbenchRequest(t, "/api/workbench/draft", map[string]any{"id": root, "revision": revision, "link": link})
+		testutil.Call(t, h.SetWorkbenchDraft, req).Want(want)
+	}
+	readRevision := func() int64 { return int64(readWorkbenchCard(t, h, root)["revision"].(float64)) }
+	rev := readRevision()
+	setPage("https://example.test/design/exampleFile/?node-id=1-2", rev, 400)
+	setPage("https://www.figma.com/design/exampleFile/Draft?node-id=1-2&t=discard", rev, 200)
+	setPage("", rev, 409)
+	checkDraft(firstDesign, ux, 200)
+	checkDraft(firstDesign, pm, 403)
+	setPage("", readRevision(), 200)
+	checkDraft(firstDesign, ux, 403)
+	setPage("https://www.figma.com/design/exampleFile/Draft?node-id=1-2", readRevision(), 200)
+	move(child, ux, firstDesign, review)
+	checkDraft(firstDesign, ux, 403)
+	firstReview := start(child, pm, review)
+	checkDraft(firstReview, pm, 403)
+	move(child, pm, firstReview, design)
+	move(child, ux, start(child, ux, design), review)
+	move(child, pm, start(child, pm, review), "done")
+	move(root, pm, start(root, pm, "in_progress"), report)
+	move(root, director, start(root, director, report), "in_review")
+	state, kind, owner := issueStatusAndAssignee(t, root)
+	if state != "in_review" || kind != "member" || owner != testUserID {
+		t.Fatal("did not return to human")
+	}
+	t.Log("human review reached after one rejection and one child acceptance")
 }

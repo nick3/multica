@@ -1,59 +1,86 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
-import { boardSchema, detailSchema, parseWorkbench, publicationSchema } from "./schemas";
+import { describe, it, expect } from "vitest";
+import { boardSchema, parseWorkbench } from "./schemas";
+import { groupWork, filterWork } from "./groups";
 
-const key = "1".repeat(64);
-const card = {
-  key,
-  projectKey: key,
-  code: "DEMO-1",
-  title: "Review",
-  project: "Sample",
-  edition: "v2.1",
-  rev: key,
-};
-const preview = {
-  id: 1,
-  code: card.code,
-  kind: "design",
-  signature: key,
-  title: card.title,
-  project: card.project,
-  edition: card.edition,
-  body: "Review complete",
-  actor: "Reviewer",
-  cloud: "Open",
-  status: "ready",
-  links: [],
-};
-
-describe("workbench responses", () => {
-  it("falls back safely for new lanes, missing privileges and invalid image paths", () => {
-    const snapshot = { cards: [{ ...card, lane: "future", cover: "/private/image.png" }], projects: [] };
-    const board = parseWorkbench({ snapshot }, boardSchema, "board");
-    expect(board?.snapshot.cards[0]).toMatchObject({ lane: "blocked", canReply: false, cover: null });
-    expect(parseWorkbench({ snapshot: { cards: [{}] } }, boardSchema, "board")).toBeNull();
+const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+const issue = (n: number, props: Record<string, unknown> = {}) => ({
+  id: id(n),
+  identifier: "TEST-" + n,
+  title: "Task " + n,
+  status: "in_progress",
+  category: "started",
+  assignee_type: "agent",
+  assignee_id: id(500),
+  ...props,
+});
+const board = (cards: unknown[]) =>
+  boardSchema.parse({
+    cards,
+    projects: [{ id: id(400), title: "North" }],
+    agents: [{ id: id(500), name: "Product", online: true }],
   });
 
-  it("requires a complete preview and explicit permissions", () => {
-    expect(parseWorkbench(preview, publicationSchema, "deliveries")?.canApprove).toBe(false);
-    for (const invalid of [
-      { signature: "" },
-      { body: "" },
-      { actor: null },
-      { links: [{ name: "Preview", url: "file:///preview" }] },
-    ]) {
-      expect(
-        parseWorkbench({ ...preview, canApprove: true, ...invalid }, publicationSchema, "deliveries"),
-      ).toBeNull();
-    }
+describe("personal workbench", () => {
+  it("rejects incomplete snapshots and keeps unfamiliar status names", () => {
+    expect(parseWorkbench({ projects: [] }, boardSchema, "board")).toBeNull();
+    expect(parseWorkbench({ cards: [{}], projects: [] }, boardSchema, "board")).toBeNull();
+    expect(groupWork(board([issue(1, { status: "new_custom_status", category: "future" })]))[0]?.lane).toBe(
+      "doing",
+    );
   });
-
-  it("keeps partial reviews readable and rejects untrusted design links", () => {
-    const detail = { card, plan: {}, review: {}, resources: { prototype: "javascript:void(0)" } };
-    const value = parseWorkbench(detail, detailSchema, "detail");
-    expect(value?.resources.prototype).toBeNull();
-    expect(value?.plan.choices).toEqual([]);
-    expect(parseWorkbench({ ...detail, card: null }, detailSchema, "detail")).toBeNull();
+  it("counts one root and links to the child that needs the owner", () => {
+    const items = [
+      issue(3, { parent_id: id(2), question_id: id(55), question: "Which region?" }),
+      issue(2, { parent_id: id(1), run_status: "failed" }),
+      issue(1, { project_id: id(400) }),
+    ];
+    const work = groupWork(board(items));
+    expect(work).toHaveLength(1);
+    expect(work[0]).toMatchObject({
+      root: { id: id(1) },
+      current: { id: id(3) },
+      lane: "waiting",
+      reason: "question",
+    });
+    expect(filterWork(work, id(400), "REGION")).toHaveLength(1);
+    expect(filterWork(work, id(400), "test-2")).toHaveLength(1);
+    expect(filterWork(work, id(401), "Product")).toHaveLength(0);
+    expect(groupWork(board(items.slice(1)))[0]?.lane).toBe("blocked");
+  });
+  it("keeps blocked, cancelled, done and human handoffs distinct", () => {
+    const data = board([
+      issue(1, { status: "cancelled", category: "closed" }),
+      issue(2, { status: "done", category: "done", run_status: "failed" }),
+      issue(3, { status: "backlog", category: "unstarted" }),
+      issue(4, { mine: true, assignee_type: "member", status: "in_review" }),
+      issue(5, { run_status: "queued" }),
+    ]);
+    for (const agent of data.agents) agent.online = false;
+    expect(groupWork(data).map((v) => v.reason)).toEqual(["done", "inbox", "acceptance", "disconnected"]);
+  });
+  it("surfaces a new source version even on a completed issue, without reopening it", () => {
+    const data = board([
+      issue(1, { source: "org/key", version: 8, observed: 10, category: "done", status: "done" }),
+    ]);
+    expect(groupWork(data)[0]?.reason).toBe("changedSource");
+    for (const card of data.cards) card.version = 10;
+    expect(groupWork(data)[0]?.lane).toBe("done");
+  });
+  it("asks for review of missing and closed sources without completing a local request", () => {
+    const data = board([
+      issue(1, { availability: "missing" }),
+      issue(2, { availability: "closed" }),
+      issue(3, { availability: "closed", category: "done" }),
+    ]);
+    expect(groupWork(data).map((group) => group.reason)).toEqual(["sourceMissing", "sourceClosed", "done"]);
+  });
+  it("retains orphans and tolerates bad parent references", () => {
+    const data = board([
+      issue(1, { parent_id: id(2) }),
+      issue(2, { parent_id: id(1) }),
+      issue(3, { parent_id: id(50) }),
+    ]);
+    expect(groupWork(data)).toHaveLength(2);
   });
 });

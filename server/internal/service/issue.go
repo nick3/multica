@@ -105,6 +105,12 @@ type IssueCreateOpts struct {
 	// ImportID is a trusted, workspace-namespaced source identity. It lets
 	// retried imports converge even if the first transaction's reply was lost.
 	ImportID pgtype.UUID
+	// Bind the upstream version before dispatch so a retry can distinguish
+	// a newer input from a lost response, even if the issue was edited.
+	ImportMetadata map[string]json.RawMessage
+	// Delegation from a versioned decision must use the same parent state
+	// when inserting the child as when the action was authorized.
+	ExpectedParentRevision int64
 	// BroadcastPayload, if non-nil, is invoked after the issue row is
 	// created and attachments are linked. Its return value is sent as
 	// the EventIssueCreated payload via the event bus. The HTTP handler
@@ -374,6 +380,15 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 	// foreign workspace.
 	projectID := p.ProjectID
 	var parentProjectID pgtype.UUID
+	if opts.ExpectedParentRevision > 0 {
+		parent, err := qtx.LockIssueForDescriptionUpdate(ctx, db.LockIssueForDescriptionUpdateParams{ID: p.ParentIssueID, WorkspaceID: p.WorkspaceID})
+		if err != nil {
+			return IssueCreateResult{}, err
+		}
+		if parent.Revision != opts.ExpectedParentRevision {
+			return IssueCreateResult{}, ErrSourceContextChanged
+		}
+	}
 	if p.ParentIssueID.Valid {
 		parent, err := qtx.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{
 			ID:          p.ParentIssueID,
@@ -444,6 +459,10 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 
 	var issue db.Issue
 	var assignedTask db.AgentTaskQueue
+	issueID := opts.ImportID
+	if !issueID.Valid {
+		issueID = dbid.NewV7()
+	}
 	if p.OriginType.Valid {
 		var requester pgtype.UUID
 		if p.CreatorType == "agent" && p.OriginID.Valid && (p.OriginType.String == "quick_create" || p.OriginType.String == "agent_create") {
@@ -455,7 +474,7 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			}
 		}
 		issue, err = qtx.CreateIssueWithOrigin(ctx, db.CreateIssueWithOriginParams{
-			ID:              dbid.NewV7(),
+			ID:              issueID,
 			WorkspaceID:     p.WorkspaceID,
 			Title:           p.Title,
 			Description:     p.Description,
@@ -478,10 +497,6 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			Properties:      properties,
 		})
 	} else {
-		issueID := opts.ImportID
-		if !issueID.Valid {
-			issueID = dbid.NewV7()
-		}
 		issue, err = qtx.CreateIssue(ctx, db.CreateIssueParams{
 			ID:            issueID,
 			WorkspaceID:   p.WorkspaceID,
@@ -512,6 +527,15 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 		// whether to heal and retry, and the transport reports a board-integrity
 		// problem instead of a generic create failure.
 		return IssueCreateResult{}, classifyIssueNumberCollision(fmt.Errorf("create issue: %w", err), issueNumber)
+	}
+	for key, value := range opts.ImportMetadata {
+		initial, err := qtx.SetIssueMetadataKey(ctx, db.SetIssueMetadataKeyParams{
+			WorkspaceID: p.WorkspaceID, ID: issue.ID, Key: key, Value: value,
+		})
+		if err != nil {
+			return IssueCreateResult{}, fmt.Errorf("bind import source: %w", err)
+		}
+		issue.Metadata, issue.Revision = initial.Metadata, initial.Revision
 	}
 
 	for _, blockerID := range p.BlockedBy {

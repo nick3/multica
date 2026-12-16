@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useWorkspacePaths } from "@multica/core/paths";
-import { workbenchKeys, type WorkbenchBoard } from "@multica/core/workbench";
-import { AlertCircle, ArrowLeft, RefreshCw, Star } from "@multica/ui/icons";
+import { issueRouteRef, useWorkspacePaths } from "@multica/core/paths";
+import { filterWork, groupWork, lanes, workbenchKeys, type WorkbenchBoard } from "@multica/core/workbench";
+import { AlertCircle, RefreshCw } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
 import { cn } from "@multica/ui/lib/utils";
@@ -12,30 +12,27 @@ import { useT } from "../i18n";
 import { PageHeader, PAGE_GUTTER, PAGE_RAIL } from "../layout/page-header";
 import { AppLink, useNavigation } from "../navigation";
 import { useWorkbenchAccess } from "./access";
-import { ActivityPage } from "./activity";
-import { Board, ReviewList, filterCards } from "./board";
-import { LoadState, linkClass, useStamp } from "./common";
-import { DeliveryPage } from "./delivery";
-import { ItemDetail } from "./detail";
+import { Board, Focus } from "./board";
+import { LoadState } from "./common";
 import { useBoard, useWorkbenchView, viewIcons, views, type WorkbenchView } from "./navigation";
+import { IntakeStatus, Team } from "./team";
 
 export function WorkbenchPage() {
   const { t } = useT("layout");
   const paths = useWorkspacePaths();
-  const { searchParams } = useNavigation();
   const view = useWorkbenchView();
   const Icon = viewIcons[view];
   const access = useWorkbenchAccess();
-  const stamp = useStamp();
   const client = useQueryClient();
   const enabled = access.available && access.data?.enabled === true;
-  const query = useBoard(access.wsId, enabled);
-  const board = enabled ? query.data : undefined;
-  const last = board?.snapshot.projects
-    .map((project) => project.last)
-    .filter(Boolean)
-    .sort()[0];
-  const selected = searchParams.get("item");
+  const query = useBoard(access);
+  const board = enabled && !access.isError ? query.data : undefined;
+  const { searchParams, replace } = useNavigation();
+  const item = searchParams.get("item");
+  const selected = item && board?.cards.find((card) => card.source_hash === item);
+  useEffect(() => {
+    if (selected) replace(paths.issueDetail(issueRouteRef(selected)));
+  }, [selected, paths, replace]);
   const refresh = () => {
     if (!enabled) return void access.refetch();
     void client.invalidateQueries({ queryKey: workbenchKeys(access.wsId) });
@@ -43,25 +40,10 @@ export function WorkbenchPage() {
   return (
     <div className="@container flex min-h-0 min-w-0 flex-1 flex-col bg-background text-body text-foreground">
       <PageHeader>
-        {selected ? (
-          <AppLink className={linkClass} href={paths.workbench(view)}>
-            <ArrowLeft className="size-4" />
-            {t(($) => $.workbench[view])}
-          </AppLink>
-        ) : (
-          <>
-            <Icon className="size-4 text-muted-foreground" />
-            <h1 className="font-medium">{t(($) => $.workbench[view])}</h1>
-          </>
-        )}
-        <div className="flex flex-1 items-center justify-end gap-2 text-caption text-muted-foreground">
-          {last && (
-            <span className="hidden @md:inline">
-              {board?.snapshot.syncing
-                ? t(($) => $.workbench.syncing)
-                : t(($) => $.workbench.lastSync, { time: stamp(last, true) })}
-            </span>
-          )}
+        <Icon className="size-4 shrink-0 text-muted-foreground" />
+        <h1 className="shrink-0 font-medium">{t(($) => $.workbench[view])}</h1>
+        <div className="ml-auto flex min-w-0 items-center justify-end gap-2 text-caption text-muted-foreground">
+          {board && view !== "team" && <IntakeStatus board={board} />}
           <Button
             size="icon-sm"
             variant="ghost"
@@ -69,11 +51,13 @@ export function WorkbenchPage() {
             onClick={refresh}
             disabled={query.isFetching}
           >
-            <RefreshCw className={cn("size-4", query.isFetching && "animate-spin motion-reduce:animate-none")} />
+            <RefreshCw
+              className={cn("size-4", query.isFetching && "animate-spin motion-reduce:animate-none")}
+            />
           </Button>
         </div>
       </PageHeader>
-      {enabled && !selected && (
+      {enabled && (
         <nav
           className={cn(
             PAGE_GUTTER,
@@ -97,11 +81,10 @@ export function WorkbenchPage() {
         <LoadState failed={query.isError || access.isError} retry={refresh} />
       ) : (
         <Content
-          key={`${access.wsId}:${view}`}
-          wsId={access.wsId}
+          key={access.wsId + view}
           board={board}
           view={view}
-          selected={selected}
+          wsId={access.wsId}
           offline={query.isError}
         />
       )}
@@ -109,92 +92,85 @@ export function WorkbenchPage() {
   );
 }
 
+const selectClass =
+  "h-8 min-w-0 max-w-36 rounded-input border border-input bg-background px-2 text-label focus-visible:outline-ring @xl:max-w-64";
 function Content({
   wsId,
-  board,
   view,
-  selected,
+  board,
   offline,
 }: {
   wsId: string;
-  board: WorkbenchBoard;
   view: WorkbenchView;
-  selected: string | null;
+  board: WorkbenchBoard;
   offline: boolean;
 }) {
   const { t } = useT("layout");
   const paths = useWorkspacePaths();
+  const { replace, searchParams } = useNavigation();
   const [search, setSearch] = useState("");
   const [project, setProject] = useState("");
-  const [starred, setStarred] = useState(false);
-  const { cards, projects } = board.snapshot;
-  const item = selected && cards.find((row) => row.key === selected);
-  const delayed = projects.some((row) => row.stale || row.error);
-  const missing = !board.native || cards.some((row) => !board.native?.refs[row.key]);
-  const visible = filterCards(cards, { project, search, starred });
-  const filtered = !!(project || search || starred);
+  const lane = view === "board" ? lanes.find((v) => v === searchParams.get("lane")) : undefined;
+  const groups = useMemo(() => groupWork(board), [board]);
+  const visible = filterWork(groups, project, search);
+  const filtered = !!(project || search || lane);
+  const changeLane = (next: string) => replace(paths.workbench("board") + (next ? "&lane=" + next : ""));
   const clear = () => {
     setProject("");
     setSearch("");
-    setStarred(false);
+    if (lane) changeLane("");
   };
-  const showFilters = !selected && (view === "board" || view === "review" || view === "focus");
-  const wide = !selected && view === "board";
+  const wide = view === "board" && !lane;
   return (
     <>
-      {(offline || delayed || missing) && (
+      {offline && (
         <div
           role="status"
           className={cn(PAGE_GUTTER, "flex items-center gap-2 border-b bg-warning/10 py-2 text-label")}
         >
           <AlertCircle className="size-4 shrink-0 text-warning" />
-          {offline ? (
-            <span>
-              {t(($) => $.workbench.offline)} {t(($) => $.workbench.outdated)}
-            </span>
-          ) : (
-            <AppLink href={paths.workbench("activity")} className="hover:underline">
-              {delayed
-                ? t(($) => $.workbench.late)
-                : board.native
-                  ? t(($) => $.workbench.unmapped)
-                  : t(($) => $.workbench.mapDelayed)}
-            </AppLink>
-          )}
+          {t(($) => $.workbench.offline)} {t(($) => $.workbench.outdated)}
         </div>
       )}
-      {showFilters && (
+      {view !== "team" && (
         <div className={cn(PAGE_GUTTER, "flex shrink-0 flex-wrap items-center gap-2 border-b py-2")}>
           <select
+            className={selectClass}
             aria-label={t(($) => $.workbench.allProjects)}
             value={project}
             onChange={(event) => setProject(event.target.value)}
-            className="h-8 max-w-40 min-w-0 rounded-input border border-input bg-background px-2 text-label focus-visible:outline-ring @xl:max-w-80"
           >
             <option value="">{t(($) => $.workbench.allProjects)}</option>
-            {projects.map((row) => (
-              <option key={row.key} value={row.key}>
-                {row.name}
+            {board.projects.map((row) => (
+              <option key={row.id} value={row.id}>
+                {row.title}
               </option>
             ))}
           </select>
-          <Button
-            variant={starred ? "brandSubtle" : "ghost"}
-            size="sm"
-            aria-pressed={starred}
-            onClick={() => setStarred(!starred)}
-            aria-label={t(($) => $.workbench.followed)}
-          >
-            <Star className={cn("size-4", starred && "fill-current")} />
-            <span className="hidden @lg:inline">{t(($) => $.workbench.followed)}</span>
-          </Button>
+          {view === "board" && (
+            <select
+              className={selectClass}
+              aria-label={t(($) => $.workbench.allStates)}
+              value={lane ?? ""}
+              onChange={(event) => changeLane(event.target.value)}
+            >
+              <option value="">
+                {t(($) => $.workbench.allStates)} · {visible.length}
+              </option>
+              {lanes.map((key) => (
+                <option key={key} value={key}>
+                  {t(($) => $.workbench[key])} · {visible.filter((r) => r.lane === key).length}
+                </option>
+              ))}
+            </select>
+          )}
           <Input
             type="search"
             aria-label={t(($) => $.workbench.search)}
             placeholder={t(($) => $.workbench.search)}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            className="ml-auto min-w-32 flex-1 @lg:max-w-64"
+            className="ml-auto min-w-36 flex-1 @lg:max-w-64"
           />
           {filtered && (
             <Button size="sm" variant="ghost" onClick={clear}>
@@ -203,29 +179,14 @@ function Content({
           )}
         </div>
       )}
-      <div key={selected || view} className={cn("min-h-0 flex-1 overflow-auto", wide && "bg-muted/30")}>
-        <div className={cn(PAGE_GUTTER, "py-5", wide ? "min-w-[960px] @3xl:min-w-[744px]" : PAGE_RAIL)}>
-          {selected ? (
-            item ? (
-              <ItemDetail wsId={wsId} board={board} item={item} visible={visible} view={view} offline={offline} />
-            ) : (
-              <p>{t(($) => $.workbench.noItem)}</p>
-            )
-          ) : view === "activity" ? (
-            <ActivityPage wsId={wsId} board={board} />
-          ) : view === "delivery" ? (
-            <DeliveryPage wsId={wsId} board={board} offline={offline} />
+      <div className={cn("min-h-0 flex-1 overflow-auto", wide && "bg-muted/30")}>
+        <div className={cn(PAGE_GUTTER, "py-5", wide ? "h-full min-w-[915px]" : PAGE_RAIL)}>
+          {view === "team" ? (
+            <Team board={board} wsId={wsId} offline={offline} />
           ) : view === "board" ? (
-            <Board wsId={wsId} board={board} cards={visible} offline={offline} />
+            <Board rows={visible} wsId={wsId} offline={offline} lane={lane} />
           ) : (
-            <ReviewList
-              wsId={wsId}
-              board={board}
-              cards={visible}
-              view={view}
-              filtered={filtered}
-              offline={offline}
-            />
+            <Focus rows={visible} wsId={wsId} offline={offline} filtered={filtered} />
           )}
         </div>
       </div>

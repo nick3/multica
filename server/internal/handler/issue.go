@@ -3553,13 +3553,17 @@ func duplicateIssueMessage(issue IssueResponse) string {
 }
 
 func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
-	r = h.withBlockerViewer(r)
-	r = h.withWakeupActor(r)
 	var req CreateIssueRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	h.createIssue(w, r, req, nil)
+}
+
+func (h *Handler) createIssue(w http.ResponseWriter, r *http.Request, req CreateIssueRequest, source *workbenchSource) {
+	r = h.withBlockerViewer(r)
+	r = h.withWakeupActor(r)
 	req.Title = sanitizeNullBytes(req.Title)
 
 	if req.Title == "" {
@@ -3851,6 +3855,30 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 	if !h.validateBlockerVisibility(w, r, wsUUID, blockerIDs) {
 		return
 	}
+	var importID pgtype.UUID
+	var importMetadata map[string]json.RawMessage
+	var parentRevision int64
+	if source != nil {
+		if (status == "in_progress" && (assigneeType.String != "agent" || !assigneeID.Valid)) ||
+			(status == "backlog" && assigneeID.Valid) {
+			writeError(w, http.StatusConflict, "check the project's intake handoff")
+			return
+		}
+		importID = h.Workbench.issueID(source.Key)
+		importMetadata = source.metadata()
+	} else if parentIssueID.Valid && h.Workbench != nil {
+		importID, parentRevision, err = h.workbenchChildID(r, parentIssueID, workflowProjectID, createWorkflow, req, status, assigneeID)
+		if err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if importID.Valid {
+			if h.existingWorkbenchChild(w, r, importID, parentIssueID, workflowProjectID) {
+				return
+			}
+			req.AllowDuplicate, req.PRAutoCompleteDisabled = true, true
+		}
+	}
 	res, err := h.IssueService.Create(r.Context(), service.IssueCreateParams{
 		BlockedBy:              blockerIDs,
 		WorkspaceID:            wsUUID,
@@ -3875,9 +3903,12 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 		AllowDuplicate:         req.AllowDuplicate,
 		PRAutoCompleteDisabled: req.PRAutoCompleteDisabled,
 	}, service.IssueCreateOpts{
-		ActorID:          actualCreatorID,
-		AnalyticsAgentID: analyticsAgentID,
-		Platform:         func() string { p, _, _ := middleware.ClientMetadataFromContext(r.Context()); return p }(),
+		ImportID:               importID,
+		ImportMetadata:         importMetadata,
+		ExpectedParentRevision: parentRevision,
+		ActorID:                actualCreatorID,
+		AnalyticsAgentID:       analyticsAgentID,
+		Platform:               func() string { p, _, _ := middleware.ClientMetadataFromContext(r.Context()); return p }(),
 		BroadcastPayload: func(issue db.Issue, atts []db.Attachment, labels []db.IssueLabel) map[string]any {
 			payload := issueToResponse(issue, prefix)
 			// The event other tabs receive must carry the category too — filling
@@ -3897,6 +3928,18 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 
+	if err != nil && importID.Valid {
+		if source != nil && h.existingWorkbenchIssue(w, r, projectID, *source) {
+			return
+		}
+		if source == nil && h.existingWorkbenchChild(w, r, importID, parentIssueID, workflowProjectID) {
+			return
+		}
+		if errors.Is(err, service.ErrSourceContextChanged) {
+			writeError(w, http.StatusConflict, "review the latest request before delegating")
+			return
+		}
+	}
 	if writeIfFieldTooLong(w, err) {
 		return
 	}
@@ -4559,6 +4602,10 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		slog.Error("update issue: resolve project workflow", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to resolve project workflow")
+		return
+	}
+	if err := h.checkWorkbenchHandoff(r, prevIssue, &params, callerRun, handoff, touchedType || touchedID); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
 	if params.Status.Valid && params.Status.String != statusKeyForGuard {
@@ -5543,6 +5590,10 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			callerRun = h.agentRunOnIssue(r, callerType, prevIssue)
 			handoff, err = h.applyIssueWorkflow(r.Context(), prevIssue, &params, req.Updates.Status != nil, batchTouchedType || batchTouchedID, false, callerRun)
 			if err != nil {
+				skip(issueID, identifier, "workflow_rejected", err.Error())
+				continue
+			}
+			if err := h.checkWorkbenchHandoff(r, prevIssue, &params, callerRun, handoff, batchTouchedType || batchTouchedID); err != nil {
 				skip(issueID, identifier, "workflow_rejected", err.Error())
 				continue
 			}

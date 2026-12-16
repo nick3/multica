@@ -13,5 +13,5 @@ export function useWorkbenchAccess() {
     ...workbenchAccessOptions(wsId, userId),
     enabled: available && !!wsId && !!userId,
   });
-  return { wsId, available, ...access };
+  return { wsId, userId, available, ...access };
 }

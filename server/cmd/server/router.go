@@ -2450,10 +2450,14 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Get("/api/assignee-frequency", h.GetAssigneeFrequency)
 
 			r.Route("/api/workbench", func(r chi.Router) {
-				r.Use(handler.RequireHumanActor)
-				r.Get("/access", h.WorkbenchAccess)
-				r.Get("/*", h.ServeWorkbench)
-				r.Post("/*", h.ServeWorkbench)
+				r.With(handler.RequireHumanActor).Get("/access", h.WorkbenchAccess)
+				r.With(handler.RequireHumanActor).Get("/board", h.WorkbenchBoard)
+				r.With(handler.RequireHumanActor).Post("/acknowledge", h.AcknowledgeWorkbenchSource)
+				r.With(handler.RequireHumanActor).Post("/dispatch", h.SetWorkbenchDispatch)
+				r.With(handler.RequireHumanActor).Post("/draft", h.SetWorkbenchDraft)
+				r.Get("/draft", h.WorkbenchDraft)
+				r.Get("/intake", h.WorkbenchIntakePlan)
+				r.Post("/intake", h.WorkbenchIntake)
 			})
 
 			// External Multica MCP call logs (member's own invocations in this workspace, MUL-10961).

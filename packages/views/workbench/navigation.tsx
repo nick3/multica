@@ -2,38 +2,27 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useWorkspacePaths } from "@multica/core/paths";
-import { workbenchBoardOptions, type WorkbenchBoard } from "@multica/core/workbench";
-import { Activity, Columns3, ImageIcon, ListChecks, Send } from "@multica/ui/icons";
+import { groupWork, workbenchBoardOptions } from "@multica/core/workbench";
+import { Columns3, ListChecks, Users } from "@multica/ui/icons";
 import { useT } from "../i18n";
 import { PanelCount, PanelLink, PanelList, PanelSection } from "../layout/panel-nav";
 import { useNavigation } from "../navigation";
 import { useWorkbenchAccess } from "./access";
 
-export const views = ["focus", "board", "review", "delivery", "activity"] as const;
+export const views = ["focus", "board", "team"] as const;
 export type WorkbenchView = (typeof views)[number];
-export const viewIcons = {
-  focus: ListChecks,
-  board: Columns3,
-  review: ImageIcon,
-  delivery: Send,
-  activity: Activity,
-};
-
+export const viewIcons = { focus: ListChecks, board: Columns3, team: Users };
 export function useWorkbenchView() {
   const { searchParams } = useNavigation();
-  return views.find((view) => view === searchParams.get("view")) ?? "focus";
+  return views.find((v) => v === searchParams.get("view")) ?? "focus";
 }
-
-export function useBoard(wsId: string, enabled: boolean) {
+export function useBoard(access: ReturnType<typeof useWorkbenchAccess>) {
+  const enabled = access.available && access.data?.enabled === true;
   return useQuery({
-    ...workbenchBoardOptions(wsId),
+    ...workbenchBoardOptions(access.wsId, access.userId),
     enabled,
-    refetchInterval: (query) => (query.state.data?.snapshot.sending ? 2_000 : 20_000),
+    refetchInterval: 15_000,
   });
-}
-
-export function focusCount({ cards, standalone }: WorkbenchBoard["snapshot"]) {
-  return cards.filter((item) => item.needs).length + standalone;
 }
 
 export function WorkbenchLinks() {
@@ -42,17 +31,14 @@ export function WorkbenchLinks() {
   const { pathname } = useNavigation();
   const view = useWorkbenchView();
   const access = useWorkbenchAccess();
-  const enabled = access.available && access.data?.enabled === true;
-  const { data } = useBoard(access.wsId, enabled);
-  if (!enabled) return null;
-  const snapshot = data?.snapshot;
+  const { data } = useBoard(access);
+  if (!access.available || !access.data?.enabled) return null;
+  const count = data ? groupWork(data).filter((row) => row.lane === "waiting").length : 0;
   return (
     <PanelSection label={t(($) => $.workbench.title)}>
       <PanelList>
         {views.map((key) => {
           const Icon = viewIcons[key];
-          const count =
-            snapshot && key === "focus" ? focusCount(snapshot) : key === "delivery" ? snapshot?.deliveryCount : 0;
           return (
             <PanelLink
               key={key}
@@ -60,7 +46,7 @@ export function WorkbenchLinks() {
               active={pathname === paths.workbench() && view === key}
               label={t(($) => $.workbench[key])}
               icon={<Icon />}
-              trailing={<PanelCount value={count ?? 0} />}
+              trailing={key === "focus" ? <PanelCount value={count} /> : undefined}
             />
           );
         })}

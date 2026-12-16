@@ -1,0 +1,98 @@
+package daemon
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/internal/yunxiao"
+)
+
+func TestWorkbenchRequiresBoundConnection(t *testing.T) {
+	dir := t.TempDir()
+	executable, scopePath := filepath.Join(dir, "multica"), filepath.Join(dir, "read.json")
+	raw, _ := json.Marshal(yunxiao.Scope{Codex: filepath.Join(dir, "missing"), Organization: "org", Account: "sample", Spaces: map[string]string{"alpha": "Project"}})
+	if err := os.WriteFile(scopePath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"yunxiao_read": map[string]any{"command": executable, "args": []string{"mcp", "yunxiao", "--scope", scopePath}}}})
+	if scope, err := intakeScope(config, executable, scopePath); err != nil || scope.Organization != "org" {
+		t.Fatal(err)
+	}
+	if _, err := intakeScope(config, executable+"-other", scopePath); err == nil {
+		t.Fatal("wrong executable")
+	}
+	if _, err := intakeScope(config, executable, scopePath+"-other"); err == nil {
+		t.Fatal("wrong scope")
+	}
+	if _, err := intakeScope(nil, executable, scopePath); err == nil {
+		t.Fatal("unbound connector")
+	}
+}
+
+func TestWorkbenchIntakeReconciliation(t *testing.T) {
+	scope := yunxiao.Scope{Organization: "org", Spaces: map[string]string{"alpha": "Product", "beta": "Other"}}
+	route := map[string]intakeRoute{"org/alpha": {Project: "product", Dispatch: true}, "org/beta": {Project: "other"}}
+	plan := intakePlan{
+		Routes: route,
+		Known:  map[string]int64{"org/unchanged": 2, "org/newer": 2, "org/gone": 2, "org/returned": 2, "org/out-of-scope": 2},
+		Tracked: map[string]trackedAssignment{
+			"org/gone":         {Space: "alpha", Project: "product", Availability: "open"},
+			"org/newer":        {Space: "alpha", Project: "product", Availability: "open"},
+			"org/returned":     {Space: "alpha", Project: "product", Availability: "missing"},
+			"org/out-of-scope": {Space: "other", Project: "other", Availability: "open"},
+		},
+	}
+	snapshot := map[string][]yunxiao.Brief{
+		"alpha": {{Item: "unchanged", Updated: 2}, {Item: "newer", Updated: 3, Closed: true}, {Item: "returned", Updated: 2}, {Item: "historical", Updated: 1, Closed: true}, {Item: "fresh", Updated: 4}},
+		"beta":  {{Item: "related", Updated: 5}},
+	}
+	for _, enabled := range []bool{false, true} {
+		plan.Dispatch = enabled
+		posted := make(chan map[string]any, 10)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var data map[string]any
+			if r.Method != "POST" || r.URL.Path != "/api/workbench/intake" || r.Header.Get("X-Workspace-ID") != "ws" || json.NewDecoder(r.Body).Decode(&data) != nil {
+				w.WriteHeader(400)
+				return
+			}
+			posted <- data
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "ok"})
+		}))
+		api := cli.NewAPIClient(server.URL, "ws", "test")
+		report, model, err := reconcileAssignments(t.Context(), api, plan, scope, snapshot)
+		server.Close()
+		if err != nil || model != enabled || strings.Contains(report, "alpha/fresh") != enabled {
+			t.Fatalf("dispatch mismatch %v %v", model, err)
+		}
+		close(posted)
+		received := map[string]map[string]any{}
+		for req := range posted {
+			if req["dispatch"] == true {
+				t.Fatal("deterministic scan started a model")
+			}
+			key := req["item"].(string)
+			if received[key] != nil {
+				t.Fatal("duplicated input")
+			}
+			received[key] = req
+		}
+		if received["newer"]["availability"] != "closed" || received["gone"]["availability"] != "missing" || received["returned"]["availability"] != "open" || received["related"]["project_id"] != "other" {
+			t.Fatal("missed assignment change")
+		}
+		if (received["fresh"] == nil) != enabled || received["unchanged"] != nil || received["out-of-scope"] != nil || received["historical"] != nil {
+			t.Fatal("unnecessary intake")
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }))
+	defer server.Close()
+	_, model, err := reconcileAssignments(t.Context(), cli.NewAPIClient(server.URL, "ws", "test"), plan, scope, snapshot)
+	if err == nil || model {
+		t.Fatal("partial import should fail before agent launch")
+	}
+}

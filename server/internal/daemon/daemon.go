@@ -554,10 +554,10 @@ type repoCacheBackend interface {
 
 // Daemon is the local agent runtime that polls for and executes tasks.
 type Daemon struct {
-	cfg        Config
-	client     *Client
-	repoCache  repoCacheBackend
-	skillCache *SkillBundleCache
+	cfg              Config
+	client           *Client
+	repoCache        repoCacheBackend
+	skillCache       *SkillBundleCache
 	warmPool         *agent.WarmSessionPool
 	larkCLIInstaller *larkCLIInstaller
 	logger           *slog.Logger
@@ -9868,6 +9868,17 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	stopPrepareLease()
 	prepareComplete = true
 	cancelPrepare()
+	if task.AutopilotID != "" && task.AutopilotID == os.Getenv("MULTICA_WORKBENCH_AUTOPILOT_ID") {
+		report, needsModel, scanErr := d.scanWorkbench(ctx, task)
+		if scanErr != nil {
+			return TaskResult{}, fmt.Errorf("workbench intake: %w", scanErr)
+		}
+		if !needsModel {
+			return TaskResult{Status: "completed", Comment: report, WorkDir: env.WorkDir, EnvRoot: env.RootDir}, nil
+		}
+		task.AutopilotDescription += "\n\n" + report
+		taskCtx.AutopilotDescription = task.AutopilotDescription
+	}
 	// Run best-effort pre-launch progress and context-receipt HTTP reports off
 	// the critical launch path so the provider process starts immediately
 	// without waiting for two synchronous API round trips (~1-1.5s). Wait for

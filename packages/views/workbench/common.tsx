@@ -1,19 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { ApiError } from "@multica/core/api";
-import { workbenchScreenOptions, type WorkbenchLane } from "@multica/core/workbench";
-import {
-  AlertCircle,
-  ArrowUpRight,
-  CheckCircle2,
-  CircleDashed,
-  CircleDot,
-  Clock,
-  ImageIcon,
-  Inbox,
-} from "@multica/ui/icons";
+import type { ReactNode } from "react";
+import type { WorkbenchLane } from "@multica/core/workbench";
+import { AlertCircle, ArrowUpRight, CheckCircle2, CircleDot, Clock, Inbox } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { cn } from "@multica/ui/lib/utils";
 import { useLocale, useT } from "../i18n";
@@ -24,7 +13,6 @@ export const laneStyles = {
   blocked: { icon: AlertCircle, tone: "text-destructive" },
   waiting: { icon: CircleDot, tone: "text-warning" },
   done: { icon: CheckCircle2, tone: "text-success" },
-  stopped: { icon: CircleDashed, tone: "text-muted-foreground" },
 };
 
 export function Status({ lane, label }: { lane: WorkbenchLane; label?: string }) {
@@ -40,23 +28,17 @@ export function Status({ lane, label }: { lane: WorkbenchLane; label?: string })
 
 export function useStamp() {
   const locale = useLocale();
-  return (value: string, brief = false) => {
+  return (value: string | number, brief = false) => {
     const date = new Date(value);
     if (!value || Number.isNaN(date.valueOf())) return "—";
     return date.toLocaleString(locale, {
-      ...(brief && date.toDateString() === new Date().toDateString() ? {} : { month: "short", day: "numeric" }),
+      ...(brief && date.toDateString() === new Date().toDateString()
+        ? {}
+        : { month: "short", day: "numeric" }),
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
     });
-  };
-}
-
-export function useActionError() {
-  const { t } = useT("layout");
-  return (error: unknown) => {
-    if (error instanceof ApiError && [400, 409].includes(error.status)) return error.message;
-    return t(($) => $.workbench.failed);
   };
 }
 
@@ -75,62 +57,6 @@ export function LoadState({ failed, retry }: { failed: boolean; retry: () => voi
       )}
     </div>
   );
-}
-
-export function PreviewImage({
-  wsId,
-  path,
-  label,
-  className,
-}: {
-  wsId: string;
-  path: string;
-  label: string;
-  className?: string;
-}) {
-  const { t } = useT("layout");
-  const placeholder = useRef<HTMLSpanElement>(null);
-  const [visible, setVisible] = useState(false);
-  const { data, isError } = useQuery({ ...workbenchScreenOptions(wsId, path), enabled: visible });
-  const [url, setUrl] = useState("");
-  useEffect(() => {
-    const target = placeholder.current;
-    if (!target) return;
-    if (typeof IntersectionObserver === "undefined") {
-      setVisible(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        setVisible(true);
-        observer.disconnect();
-      },
-      { rootMargin: "200px" },
-    );
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, []);
-  useEffect(() => {
-    if (!data) return;
-    const src = URL.createObjectURL(data);
-    setUrl(src);
-    return () => URL.revokeObjectURL(src);
-  }, [data]);
-  if (!url)
-    return (
-      <span
-        ref={placeholder}
-        className={cn(
-          "flex items-center justify-center gap-2 bg-muted text-caption text-muted-foreground",
-          className,
-        )}
-      >
-        <ImageIcon className="size-4" />
-        {isError && t(($) => $.workbench.noImage)}
-      </span>
-    );
-  return <img src={url} className={className} alt={label} />;
 }
 
 export const linkClass =
