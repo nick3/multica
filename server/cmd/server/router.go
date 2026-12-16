@@ -517,6 +517,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	}
 	h.InboxReads.Metrics = opts.InboxReadMetrics
 	h.FeatureFlags = opts.FeatureFlags
+	if opts.FeatureFlags.IsEnabled(context.Background(), featureflags.PersonalWorkbench, false) {
+		h.Workbench = handler.NewPersonalWorkbench(appURLFromEnv())
+	}
 	h.AgentSecrets = opts.AgentSecrets
 	if h.TaskService != nil {
 		h.TaskService.AgentSecrets = opts.AgentSecrets
@@ -2445,6 +2448,13 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 			// Assignee frequency
 			r.Get("/api/assignee-frequency", h.GetAssigneeFrequency)
+
+			r.Route("/api/workbench", func(r chi.Router) {
+				r.Use(handler.RequireHumanActor)
+				r.Get("/access", h.WorkbenchAccess)
+				r.Get("/*", h.ServeWorkbench)
+				r.Post("/*", h.ServeWorkbench)
+			})
 
 			// External Multica MCP call logs (member's own invocations in this workspace, MUL-10961).
 			r.With(handler.RequireHumanActor).Get("/api/mcp/logs", h.ListMCPCallLogs)

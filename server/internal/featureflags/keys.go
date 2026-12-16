@@ -7,6 +7,8 @@ import (
 )
 
 const (
+	// PersonalWorkbench exposes the self-hosted workbench for its configured owner.
+	PersonalWorkbench = "personal_workbench"
 	// BillingWorkspaceSubscriptions gates the workspace-scoped entitlement,
 	// Stripe Checkout, seat reconcile, and Billing Portal proxy surface. It is
 	// deliberately off by default so the main repository can ship before the
@@ -69,6 +71,7 @@ const (
 )
 
 var frontendPublicFlags = []string{
+	PersonalWorkbench,
 	BillingWorkspaceSubscriptions,
 	ComposioMCPApps,
 	PluginsV1,

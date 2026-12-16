@@ -189,6 +189,8 @@ vi.mock("@multica/core/auth", async (importOriginal) => {
 
 const composio = vi.hoisted(() => ({ available: true }));
 vi.mock("../common/use-composio-available", () => ({ useComposioAvailable: () => composio.available }));
+const workbench = vi.hoisted(() => ({ enabled: false }));
+vi.mock("../workbench/access", () => ({ useWorkbenchAccess: () => ({ available: true, data: workbench }) }));
 
 vi.mock("@multica/core/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/hooks")>()),
@@ -387,6 +389,7 @@ const rowText = (text: string) =>
 describe("SearchCommand", () => {
   beforeEach(() => {
     composio.available = true;
+    workbench.enabled = false;
     queryData.clear();
     requestedKeys.clear();
     apiFns.clear();
@@ -520,6 +523,7 @@ describe("SearchCommand", () => {
     });
 
     it("offers every workspace nav page, not a hand-maintained subset", async () => {
+      workbench.enabled = true;
       const user = userEvent.setup();
       renderSearch();
       // The Pages group is generated from WORKSPACE_PAGES — the registry the
@@ -529,6 +533,13 @@ describe("SearchCommand", () => {
         await user.type(input(), enLayout.nav[page.navKey]);
         await waitFor(() => expect(renderedValues()).toContain(`page:${key}`));
       }
+    });
+
+    it("hides the personal workbench outside its owner's workspace", async () => {
+      const user = userEvent.setup();
+      renderSearch();
+      await user.type(input(), enLayout.nav.workbench);
+      expect(renderedValues()).not.toContain("page:workbench");
     });
 
     it("leaves Apps out when the server has no connected apps", async () => {

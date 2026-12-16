@@ -95,6 +95,12 @@ function workspaceScoped(slug: string) {
     squads: () => `${ws}/squads`,
     squadDetail: (id: string) => `${ws}/squads/${encode(id)}`,
     inbox: () => `${ws}/inbox`,
+    workbench: (view = "focus", item?: string) => {
+      const query = new URLSearchParams();
+      if (view !== "focus") query.set("view", view);
+      if (item) query.set("item", item);
+      return `${ws}/workbench${query.size ? `?${query}` : ""}`;
+    },
     chat: () => `${ws}/chat`,
     chatWithAgent: (agentId: string) =>
       `${ws}/chat?agent=${encode(agentId)}`,

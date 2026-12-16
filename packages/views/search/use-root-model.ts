@@ -12,6 +12,7 @@ import {
 import { useWorkspaceId } from "@multica/core/hooks";
 import { selectRecentIssues, useRecentIssuesStore } from "@multica/core/issues/stores";
 import { WORKSPACE_PAGES, type WorkspacePageKey } from "@multica/core/paths";
+import { useWorkbenchAccess } from "../workbench/access";
 import { useIsGuest } from "@multica/core/permissions";
 import { partitionAggregatedSearchResults } from "@multica/core/search/cancelled-rank";
 import type { SearchDocResult, SearchIssueResult, SearchProjectResult } from "@multica/core/types";
@@ -45,6 +46,7 @@ import { useDocSearch } from "./use-doc-search";
 // total Record so adding a workspace page is a compile error until its
 // keywords are filled in.
 const PAGE_KEYWORDS: Record<WorkspacePageKey, string[]> = {
+  workbench: ["workbench", "review", "kanban", "工作台", "需要我", "评审", "看板"],
   inbox: ["inbox", "notifications", "收件箱", "通知"],
   chat: ["chat", "messages", "conversation", "聊天", "消息", "对话"],
   myIssues: ["my", "issues", "assigned", "mine", "我的", "任务"],
@@ -225,14 +227,16 @@ export function useRootModel(
   const frecency = useCommandFrecencyStore(selectCommandFrecencyEntries);
 
   const appsAvailable = useComposioAvailable();
+  const workbench = useWorkbenchAccess();
+  const workbenchAvailable = workbench.available && workbench.data?.enabled;
   const navPages = useMemo<NavPage[]>(
     () =>
-      NAV_PAGE_KEYS.filter((key) => key !== "apps" || appsAvailable).map((key) => ({
+      NAV_PAGE_KEYS.filter((key) => (key !== "apps" || appsAvailable) && (key !== "workbench" || workbenchAvailable)).map((key) => ({
         key,
         label: tNav(($) => $.nav[WORKSPACE_PAGES[key].navKey]),
         keywords: PAGE_KEYWORDS[key],
       })),
-    [tNav, appsAvailable],
+    [tNav, appsAvailable, workbenchAvailable],
   );
 
   return useMemo<RootModel>(() => {

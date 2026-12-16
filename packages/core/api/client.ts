@@ -4050,6 +4050,12 @@ export class ApiClient {
     return res.blob();
   }
 
+  async workbenchScreen(path: string, signal?: AbortSignal): Promise<Blob> {
+    if (!/^\/screens\/[0-4]\/[a-f0-9]{64}\.png$/.test(path)) throw new Error("Invalid preview path");
+    const response = await this.fetchRaw(`/api/workbench${path}`, { signal });
+    return response.blob();
+  }
+
   // Workspaces
   async listWorkspaces(): Promise<Workspace[]> {
     const raw = await this.fetch<unknown>("/api/workspaces");

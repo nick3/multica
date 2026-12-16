@@ -102,6 +102,9 @@ type IssueCreateParams struct {
 // IssueCreateOpts groups optional knobs for IssueService.Create. Most
 // callers leave it zero-valued.
 type IssueCreateOpts struct {
+	// ImportID is a trusted, workspace-namespaced source identity. It lets
+	// retried imports converge even if the first transaction's reply was lost.
+	ImportID pgtype.UUID
 	// BroadcastPayload, if non-nil, is invoked after the issue row is
 	// created and attachments are linked. Its return value is sent as
 	// the EventIssueCreated payload via the event bus. The HTTP handler
@@ -475,8 +478,12 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			Properties:      properties,
 		})
 	} else {
+		issueID := opts.ImportID
+		if !issueID.Valid {
+			issueID = dbid.NewV7()
+		}
 		issue, err = qtx.CreateIssue(ctx, db.CreateIssueParams{
-			ID:            dbid.NewV7(),
+			ID:            issueID,
 			WorkspaceID:   p.WorkspaceID,
 			Title:         p.Title,
 			Description:   p.Description,

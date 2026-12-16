@@ -29,6 +29,7 @@ export const RAIL_SPACES: readonly RailSpaceId[] = [
 const SPACE_BY_SEGMENT: Record<string, AppSpaceId> = {
   // The full notification list; its sidebar section heads the Work panel.
   inbox: "work",
+  workbench: "work",
   "my-issues": "work",
   issues: "work",
   projects: "work",

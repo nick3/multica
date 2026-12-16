@@ -183,7 +183,8 @@ function routeRequest(req: NextRequest): NextResponse {
     !isOfficialMarketingHost(req.nextUrl.hostname)
   ) {
     const url = req.nextUrl.clone();
-    url.pathname = `/${lastSlug}/issues`;
+    const start = process.env.MULTICA_WORKBENCH_SLUG === lastSlug ? "workbench" : "issues";
+    url.pathname = `/${lastSlug}/${start}`;
     return NextResponse.redirect(url);
   }
 
