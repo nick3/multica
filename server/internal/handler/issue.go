@@ -3859,6 +3859,10 @@ func (h *Handler) createIssue(w http.ResponseWriter, r *http.Request, req Create
 	var importMetadata map[string]json.RawMessage
 	var parentRevision int64
 	if source != nil {
+		if cfg := h.Workbench; status == "in_progress" && len(cfg.products) > 0 && cfg.products[workflowProjectID].Lead != assigneeID {
+			writeError(w, http.StatusConflict, "assign the intake step to the product lead")
+			return
+		}
 		if (status == "in_progress" && (assigneeType.String != "agent" || !assigneeID.Valid)) ||
 			(status == "backlog" && assigneeID.Valid) {
 			writeError(w, http.StatusConflict, "check the project's intake handoff")
@@ -3867,7 +3871,7 @@ func (h *Handler) createIssue(w http.ResponseWriter, r *http.Request, req Create
 		importID = h.Workbench.issueID(source.Key)
 		importMetadata = source.metadata()
 	} else if parentIssueID.Valid && h.Workbench != nil {
-		importID, parentRevision, err = h.workbenchChildID(r, parentIssueID, workflowProjectID, createWorkflow, req, status, assigneeID)
+		importID, parentRevision, importMetadata, err = h.workbenchChildID(r, parentIssueID, workflowProjectID, createWorkflow, req, status, assigneeID)
 		if err != nil {
 			writeError(w, http.StatusConflict, err.Error())
 			return

@@ -1,5 +1,11 @@
 {
   "workbench": {
+    "chooseProduct": "Choose a product",
+    "standardEdition": "Standard edition",
+    "schoolEdition": "{{school}} · Custom edition",
+    "sourcePage": "Source page",
+    "sourceFrame": "Source frame",
+    "editionHint": "Verify the edition, school and source frame. Paste the link to a separate draft page in that file. Approval grants this team access to the file for this request and lets the assigned designer create copies on that page.",
     "sourceMissing": "Missing from your Yunxiao assignments. Check the original issue.",
     "sourceClosed": "Closed in Yunxiao. Review the local issue.",
     "draftPage": "Figma draft page",

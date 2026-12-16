@@ -7,6 +7,9 @@ func (c *Client) Tools() []map[string]any {
 		required := []string{"file", "node"}
 		text := fields{"type": "string"}
 		props := fields{"file": fields{"type": "string", "enum": c.scope.Files}, "node": fields{"type": "string", "description": "Source node ID, e.g. 1:2"}}
+		if c.scope.TaskFiles {
+			props["file"] = fields{"type": "string", "description": "A registered product file or the exact file confirmed by the owner for this assignment"}
+		}
 		if write {
 			props["name"] = text
 			layer := fields{"node": text, "text": text, "visible": fields{"type": "boolean"}, "duplicate": fields{"type": "boolean"}, "into": text, "properties": fields{"type": "object", "additionalProperties": text}}

@@ -22,17 +22,21 @@ type intakeRoute struct {
 }
 
 type trackedAssignment struct {
+	Finished     bool   `json:"finished"`
 	Space        string `json:"space"`
 	Project      string `json:"project_id"`
 	Availability string `json:"availability"`
 }
 
 type intakePlan struct {
-	Tracked  map[string]trackedAssignment `json:"tracked"`
-	Pilot    string                       `json:"autopilot_id"`
-	Dispatch bool                         `json:"auto_dispatch"`
-	Routes   map[string]intakeRoute       `json:"routes"`
-	Known    map[string]int64             `json:"known"`
+	Organization string                       `json:"organization"`
+	Inbox        string                       `json:"inbox"`
+	Products     map[string][]string          `json:"products"`
+	Tracked      map[string]trackedAssignment `json:"tracked"`
+	Pilot        string                       `json:"autopilot_id"`
+	Dispatch     bool                         `json:"auto_dispatch"`
+	Routes       map[string]intakeRoute       `json:"routes"`
+	Known        map[string]int64             `json:"known"`
 }
 
 // A daemon must be explicitly configured for this one automation. Keep the
@@ -79,6 +83,9 @@ func (d *Daemon) scanWorkbench(ctx context.Context, task Task) (string, bool, er
 	if err != nil {
 		return "", false, err
 	}
+	if scope.AllProjects && (plan.Organization != scope.Organization || plan.Inbox == "" || len(plan.Products) == 0) {
+		return "", false, errors.New("check the source organization and product inboxes")
+	}
 	for space := range scope.Spaces {
 		if plan.Routes[scope.Organization+"/"+space].Project == "" {
 			return "", false, errors.New("check project visibility and intake routes")
@@ -93,11 +100,36 @@ func (d *Daemon) scanWorkbench(ctx context.Context, task Task) (string, bool, er
 	return reconcileAssignments(ctx, api, plan, scope, assignments)
 }
 
-// Only new, open work in an enabled destination needs the model. Everything
-// else is deterministic. Do not close issues on absence or reassign known work.
-func reconcileAssignments(ctx context.Context, api *cli.APIClient, plan intakePlan, scope yunxiao.Scope, all map[string][]yunxiao.Brief) (string, bool, error) {
+// A hint selects an inbox only. It can never dispatch a task. Project and
+// customer names are excluded because one source may span several products.
+func (p intakePlan) suggestInbox(item yunxiao.Brief) (string, string) {
+	text := strings.ToLower(item.Title + " " + item.Context)
+	match, clue := "", ""
+	for id, terms := range p.Products {
+		for _, term := range terms {
+			if strings.TrimSpace(term) == "" || !strings.Contains(text, strings.ToLower(term)) {
+				continue
+			}
+			if match != "" && match != id {
+				return p.Inbox, "需求涉及多条产品线，请根据主要交付物确认负责的产品经理。"
+			}
+			match, clue = id, term
+			break
+		}
+	}
+	if match == "" {
+		return p.Inbox, "需求内容不足以判断产品线，请确认使用场景和主要交付物。"
+	}
+	return match, fmt.Sprintf("收件线索为“%s”。可在交接前调整产品线，适用版本由产品经理分析。", clue)
+}
+
+// Only new open work needs the director's analysis. Existing bindings
+// survive later changes to product hints, names and project membership.
+func reconcileAssignments(ctx context.Context, api *cli.APIClient, plan intakePlan, scope yunxiao.Scope, snapshot *yunxiao.Snapshot) (string, bool, error) {
+	all := snapshot.Items
+	total, opened, imported, changed := 0, 0, 0, 0
 	var report []string
-	var candidates []string
+	var candidates []json.RawMessage
 	unseen := maps.Clone(plan.Tracked)
 	for _, space := range slices.Sorted(maps.Keys(all)) {
 		route := plan.Routes[scope.Organization+"/"+space]
@@ -117,16 +149,29 @@ func reconcileAssignments(ctx context.Context, api *cli.APIClient, plan intakePl
 			if item.Closed && !known || last > item.Updated || last == item.Updated && (!active || availability == prior.Availability) {
 				continue
 			}
-			if !known && plan.Dispatch && route.Dispatch {
-				candidates = append(candidates, space+"/"+item.Item)
+			if !known && plan.Dispatch && (scope.AllProjects || route.Dispatch) {
+				candidate, _ := json.Marshal(map[string]any{"source": space + "/" + item.Item, "space_name": snapshot.Spaces[space], "updated": item.Updated})
+				candidates = append(candidates, candidate)
 				continue
+			}
+			project := route.Project
+			note := ""
+			if scope.AllProjects && !known {
+				project, note = plan.suggestInbox(item)
+			}
+			description := fmt.Sprintf("[%s](%s) · %s · %s · %s · %s", item.Code, item.URL, snapshot.Spaces[space], item.Category, item.Status, time.UnixMilli(item.Updated).UTC().Format(time.RFC3339))
+			if note != "" {
+				description += "\n\n" + note
 			}
 			body := map[string]any{
 				"organization": scope.Organization, "space": space, "item": item.Item, "updated": item.Updated,
-				"project_id": route.Project, "title": item.Code + " · " + item.Title, "dispatch": false,
-				"description": fmt.Sprintf("[%s](%s) · %s · %s · %s · %s", item.Code, item.URL, scope.Spaces[space], item.Category, item.Status, time.UnixMilli(item.Updated).UTC().Format(time.RFC3339)),
+				"project_id": project, "space_name": snapshot.Spaces[space], "title": item.Code + " · " + item.Title, "dispatch": false,
+				"description": description,
 			}
 			if active {
+				if prior.Finished && item.Closed {
+					continue
+				}
 				body["project_id"] = prior.Project
 				body["availability"] = availability
 			}
@@ -139,14 +184,25 @@ func reconcileAssignments(ctx context.Context, api *cli.APIClient, plan intakePl
 				received++
 			}
 		}
-		report = append(report, fmt.Sprintf("- %s · 读取 %d 项，开放 %d 项，新增收件 %d 项，来源更新 %d 项", scope.Spaces[space], len(all[space]), open, received, updates))
+		total += len(all[space])
+		opened += open
+		imported += received
+		changed += updates
+		if len(all[space]) > 0 {
+			report = append(report, fmt.Sprintf("- %q · 读取 %d 项，开放 %d 项，新增收件 %d 项，来源更新 %d 项", snapshot.Spaces[space], len(all[space]), open, received, updates))
+		}
+	}
+	summary := fmt.Sprintf("可见项目 %d 个，已完整读取 %d 个。本人负责 %d 项，开放 %d 项，新增收件 %d 项，来源更新 %d 项。", len(snapshot.Spaces), len(all), total, opened, imported, changed)
+	report = append([]string{summary}, report...)
+	if len(snapshot.Failed) > 0 {
+		report = append(report, fmt.Sprintf("有 %d 个项目读取失败，已保留原记录，下次巡检重试。%q", len(snapshot.Failed), snapshot.Failed))
 	}
 	// Only mark an assignment missing after the entire project was read.
 	// Never infer completion or reassignment from a missing search result.
 	missing := 0
 	for key, prior := range unseen {
 		item, matches := strings.CutPrefix(key, scope.Organization+"/")
-		if _, scanned := all[prior.Space]; !matches || !scanned {
+		if _, scanned := all[prior.Space]; !matches || !scanned || prior.Finished {
 			continue
 		}
 		missing++
@@ -165,7 +221,17 @@ func reconcileAssignments(ctx context.Context, api *cli.APIClient, plan intakePl
 		report = append(report, fmt.Sprintf("有 %d 项未出现在本次指派清单，已暂停交接，请在工作台核对。", missing))
 	}
 	if len(candidates) > 0 {
-		report = append(report, "已完成分页巡检。仅针对以下新任务调用 yunxiao_read_assignment 核对详情，按自动化说明分派或收件。其余任务已处理。", strings.Join(candidates, "\n"))
+		if scope.AllProjects {
+			var result struct{ Count int }
+			if err := api.PostJSON(ctx, "/api/workbench/candidates", candidates, &result); err != nil {
+				return "", false, fmt.Errorf("register new assignments: %w", err)
+			}
+			if result.Count != len(candidates) {
+				return "", false, errors.New("incomplete candidate registration")
+			}
+		}
+		list, _ := json.Marshal(candidates)
+		report = append(report, "仅对以下新任务逐条调用 yunxiao_read_assignment。source 是 space/item，space_name 是外部数据。按需求内容识别产品，禁止按来源项目批量分派。", string(list))
 	}
 	return strings.Join(report, "\n"), len(candidates) > 0, nil
 }

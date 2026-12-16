@@ -1,5 +1,11 @@
 {
   "workbench": {
+    "chooseProduct": "Choisir un produit",
+    "standardEdition": "Version standard",
+    "schoolEdition": "Version pour {{school}}",
+    "sourcePage": "Page source",
+    "sourceFrame": "Cadre source",
+    "editionHint": "Vérifiez la version, l’établissement et le cadre source. Collez le lien vers une page de brouillon distincte du même fichier. Une fois autorisée, l’équipe pourra consulter ce fichier pour cette demande et le designer pourra créer des copies sur cette page.",
     "sourceMissing": "Absente de vos attributions Yunxiao. Vérifiez la tâche source.",
     "sourceClosed": "Clôturée dans Yunxiao. Vérifiez la tâche locale.",
     "draftPage": "Page de brouillons Figma",

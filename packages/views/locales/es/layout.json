@@ -1,5 +1,11 @@
 {
   "workbench": {
+    "chooseProduct": "Elegir producto",
+    "standardEdition": "Versión estándar",
+    "schoolEdition": "Versión para {{school}}",
+    "sourcePage": "Página original",
+    "sourceFrame": "Marco original",
+    "editionHint": "Verifica la versión, el centro y el marco original. Pega el enlace a otra página de borradores del mismo archivo. Al aprobar, el equipo podrá consultar el archivo para esta solicitud y el diseñador podrá crear copias en esa página.",
     "sourceMissing": "Ya no figura entre tus tareas de Yunxiao. Revisa la original.",
     "sourceClosed": "Cerrada en Yunxiao. Revisa la tarea local.",
     "draftPage": "Página de borradores de Figma",

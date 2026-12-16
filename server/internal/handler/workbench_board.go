@@ -14,13 +14,14 @@ import (
 // Keep credentials, agent instructions and run transcripts out of the view.
 const workbenchBoardQuery = `
 WITH projects AS MATERIALIZED (
-    SELECT p.id, p.title, p.workflow_id, p.lead_type, p.lead_id
+    SELECT p.id, p.title, p.workflow_id, p.lead_type, p.lead_id, p.id=ANY($7::uuid[]) AS product
     FROM project p
     WHERE p.workspace_id=$1 AND p.archived_at IS NULL
       AND NOT (p.id = ANY(COALESCE($3::uuid[], '{}')))
 ), visible AS MATERIALIZED (
     SELECT i.id, i.number, i.title, i.status, i.priority, i.project_id, i.parent_issue_id,
            i.assignee_type, i.assignee_id, i.revision, i.last_activity_at, i.updated_at,
+           i.metadata->>'workbench.space_name' AS space_name, i.metadata->>'workbench.scope' AS product_scope,
            i.metadata->'workbench.source' AS source, i.metadata->'workbench.version' AS version,
            i.metadata->'workbench.observed' AS observed, i.metadata->>'workbench.availability' AS availability,
            CASE WHEN i.status='in_review' AND i.assignee_id IS NULL THEN left(i.metadata->>'review_question',320) END AS pending_question
@@ -45,6 +46,7 @@ WITH projects AS MATERIALIZED (
            i.project_id, parent.id AS parent_id, i.assignee_type, i.assignee_id,
            COALESCE(i.assignee_type='member' AND i.assignee_id=$2,false) AS mine,
            i.revision, i.source, i.version, i.observed, i.availability, q.status AS run_status,
+           i.space_name, i.product_scope, coalesce(i.source IS NOT NULL AND i.status='backlog' AND i.project_id=$6::uuid,false) AS needs_product,
            question.id AS question_id, COALESCE(left(question.content,320), i.pending_question) AS question,
            encode(sha256(convert_to(i.source::text,'UTF8')),'hex') AS source_hash,
            greatest(i.last_activity_at,i.updated_at,q.created_at,q.started_at,q.completed_at) AS updated_at
@@ -100,11 +102,15 @@ func (h *Handler) WorkbenchBoard(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	prefix := h.getIssuePrefix(ctx, cfg.workspace)
+	products := make([]string, 0, len(cfg.products))
+	for id := range cfg.products {
+		products = append(products, uuidToString(id))
+	}
 	var data json.RawMessage
 	tx, err := h.TxStarter.Begin(ctx)
 	if err == nil {
 		defer tx.Rollback(ctx)
-		err = tx.QueryRow(ctx, workbenchBoardQuery, cfg.workspace, cfg.owner, hidden.Param(), prefix, cfg.pilot).Scan(&data)
+		err = tx.QueryRow(ctx, workbenchBoardQuery, cfg.workspace, cfg.owner, hidden.Param(), prefix, cfg.pilot, cfg.inbox, products).Scan(&data)
 	}
 	if err != nil {
 		if writeQueryCancellation(w, r, err) {

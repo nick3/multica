@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest";
-import { boardSchema, parseWorkbench } from "./schemas";
+import { boardSchema, parseWorkbench, productScope } from "./schemas";
 import { groupWork, filterWork } from "./groups";
 
 const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
@@ -22,6 +22,23 @@ const board = (cards: unknown[]) =>
   });
 
 describe("personal workbench", () => {
+  it("separates the requesting school from the edition and flags unresolved routing", () => {
+    const scope = { project_id: id(400), version: 2, edition: "standard", reason: "Shared controls" };
+    const base = { version: 2, project_id: id(400), space_name: "School A" };
+    const rows = groupWork(board([
+      issue(1, { ...base, product_scope: JSON.stringify(scope) }),
+      issue(2, { ...base, needs_product: true, status: "backlog" }),
+      issue(3, { ...base, product_scope: "invalid" }),
+      issue(4, { ...base, product_scope: JSON.stringify(scope), observed: 3 }),
+      issue(5, { ...base, product_scope: JSON.stringify({ ...scope, edition: "school", school: "School B" }) }),
+    ]));
+    expect(filterWork(rows, "", "school a")).toHaveLength(5);
+    expect(rows[1]).toMatchObject({ reason: "chooseProduct", lane: "waiting" });
+    expect(rows.map((row) => productScope(row.root)?.edition)).toEqual([
+      "standard", undefined, undefined, undefined, "school",
+    ]);
+    expect(filterWork(rows, "", "school b")).toHaveLength(1);
+  });
   it("rejects incomplete snapshots and keeps unfamiliar status names", () => {
     expect(parseWorkbench({ projects: [] }, boardSchema, "board")).toBeNull();
     expect(parseWorkbench({ cards: [{}], projects: [] }, boardSchema, "board")).toBeNull();

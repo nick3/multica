@@ -23,19 +23,21 @@ import (
 const (
 	sourceKey          = "workbench.source"
 	sourceSpace        = "workbench.space"
+	sourceName         = "workbench.space_name"
 	sourceVersion      = "workbench.version"
 	sourceObserved     = "workbench.observed"
 	sourceAvailability = "workbench.availability"
 )
 
 func isWorkbenchSourceKey(key string) bool {
-	return key == sourceKey || key == sourceSpace || key == sourceVersion || key == sourceObserved || key == sourceAvailability || key == draftKey
+	return strings.HasPrefix(key, "workbench.")
 }
 
 var sourcePart = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 type workbenchSource struct {
 	Space        string
+	Name         string
 	Key          string
 	Updated      int64
 	Availability string
@@ -44,9 +46,13 @@ type workbenchSource struct {
 func (s workbenchSource) metadata() map[string]json.RawMessage {
 	key, _ := json.Marshal(s.Key)
 	space, _ := json.Marshal(s.Space)
-	return map[string]json.RawMessage{
+	meta := map[string]json.RawMessage{
 		sourceKey: key, sourceSpace: space,
 		sourceVersion: json.RawMessage(strconv.FormatInt(s.Updated, 10))}
+	if s.Name != "" {
+		meta[sourceName], _ = json.Marshal(s.Name)
+	}
+	return meta
 }
 
 // Preserve previously imported identities across title/project changes. A
@@ -60,38 +66,42 @@ func (cfg *PersonalWorkbench) issueID(key string) pgtype.UUID {
 
 // Task identity headers have already been replaced by auth middleware. The
 // same agent in a chat, a product issue or another automation cannot import.
-func (h *Handler) canIntake(r *http.Request) bool {
+func (h *Handler) intakeTask(r *http.Request) (*db.AgentTaskQueue, bool) {
 	cfg := h.Workbench
 	if cfg == nil || !cfg.pilot.Valid || ctxWorkspaceID(r.Context()) != uuidToString(cfg.workspace) ||
 		!h.FeatureFlags.IsEnabled(r.Context(), featureflags.PersonalWorkbench, false) {
-		return false
+		return nil, false
 	}
 	if h.workbenchOwnerAction(r) {
-		return true
+		return nil, true
 	}
 	if r.Header.Get("X-Actor-Source") != "task_token" {
-		return false
+		return nil, false
 	}
 	id, err := util.ParseUUID(r.Header.Get("X-Task-ID"))
 	if err != nil {
-		return false
+		return nil, false
 	}
 	ctx := r.Context()
 	task, err := h.Queries.GetAgentTask(ctx, id)
 	if err != nil || task.Status != "running" || task.IssueID.Valid || !task.AutopilotRunID.Valid ||
 		task.OriginatorUserID != cfg.owner || task.AgentID != cfg.director || uuidToString(task.AgentID) != r.Header.Get("X-Agent-ID") {
-		return false
+		return nil, false
 	}
 	run, err := h.Queries.GetAutopilotRun(ctx, task.AutopilotRunID)
 	if err != nil || run.TaskID != id || run.AutopilotID != cfg.pilot {
-		return false
+		return nil, false
 	}
 	pilot, err := h.Queries.GetAutopilotInWorkspace(ctx, db.GetAutopilotInWorkspaceParams{ID: cfg.pilot, WorkspaceID: cfg.workspace})
-	return err == nil && pilot.Status == "active" && pilot.ExecutionMode == "run_only" && pilot.AssigneeType == "agent" && pilot.AssigneeID == task.AgentID &&
-		pilot.CreatedByType == "member" && pilot.CreatedByID == cfg.owner
+	if err == nil && pilot.Status == "active" && pilot.ExecutionMode == "run_only" && pilot.AssigneeType == "agent" && pilot.AssigneeID == task.AgentID &&
+		pilot.CreatedByType == "member" && pilot.CreatedByID == cfg.owner {
+		return &task, true
+	}
+	return nil, false
 }
 
 type workbenchIntakeRequest struct {
+	Name         string `json:"space_name"`
 	Space        string `json:"space"`
 	Organization string `json:"organization"`
 	Item         string `json:"item"`
@@ -105,7 +115,8 @@ type workbenchIntakeRequest struct {
 
 func (h *Handler) WorkbenchIntake(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !h.canIntake(r) {
+	task, authorized := h.intakeTask(r)
+	if !authorized {
 		writeError(w, http.StatusForbidden, "not an authorized intake run")
 		return
 	}
@@ -127,7 +138,17 @@ func (h *Handler) WorkbenchIntake(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := h.Workbench
 	route, allowed := cfg.routes[in.Organization+"/"+in.Space]
-	if !allowed || (route.Project != projectID && cfg.inbox != projectID) || (in.Dispatch && (!route.Dispatch || projectID != route.Project)) {
+	dynamic := len(cfg.products) > 0
+	if dynamic && task != nil && !allowsCandidate(task.Context, in) {
+		writeError(w, 403, "use the exact candidate and source version from this scan")
+		return
+	}
+	if dynamic {
+		allowed = in.Organization == cfg.organization
+	} else {
+		allowed = allowed && (route.Project == projectID || cfg.inbox == projectID) && (!in.Dispatch || (route.Dispatch && projectID == route.Project))
+	}
+	if !allowed || len(in.Name) > 1024 {
 		writeError(w, http.StatusForbidden, "source or project outside intake scope")
 		return
 	}
@@ -139,13 +160,24 @@ func (h *Handler) WorkbenchIntake(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "private project not available")
 		return
 	}
-	source := workbenchSource{Space: in.Space, Key: in.Organization + "/" + in.Item, Updated: in.Updated, Availability: in.Availability}
+	source := workbenchSource{Space: in.Space, Name: strings.TrimSpace(in.Name), Key: in.Organization + "/" + in.Item, Updated: in.Updated, Availability: in.Availability}
 	if h.existingWorkbenchIssue(w, r, projectID, source) {
 		return
 	}
 	if in.Availability != "" {
 		writeError(w, http.StatusConflict, "availability requires an existing binding")
 		return
+	}
+	if dynamic {
+		product, ok := cfg.products[projectID]
+		if (!ok && (projectID != cfg.inbox || in.Dispatch)) || source.Name == "" {
+			writeError(w, 403, "choose a product or the unassigned inbox and include the source project name")
+			return
+		}
+		if ok && (project.LeadType.String != "agent" || project.LeadID != product.Lead || !project.WorkflowID.Valid) {
+			writeError(w, 409, "check the product workflow and lead")
+			return
+		}
 	}
 	status := "backlog"
 	if in.Dispatch {

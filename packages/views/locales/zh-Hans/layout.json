@@ -1,5 +1,11 @@
 {
   "workbench": {
+    "chooseProduct": "选择产品线",
+    "standardEdition": "标准版",
+    "schoolEdition": "{{school}} · 定制版",
+    "sourcePage": "原稿页面",
+    "sourceFrame": "原稿画板",
+    "editionHint": "请核对版本、适用学校和原稿画板，再粘贴同一文件内的独立草稿页链接。授权后，本单的产品经理和设计师可查阅该文件，设计师可在此页创建副本。",
     "sourceMissing": "云效指派清单中已找不到此项，请核对原单。",
     "sourceClosed": "云效已关闭此项，请核对本地任务。",
     "draftPage": "Figma 草稿页",

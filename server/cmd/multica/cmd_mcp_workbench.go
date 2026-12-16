@@ -23,22 +23,26 @@ func init() {
 				return err
 			}
 			defer client.Close()
-			// A pooled provider can reuse this stdio process across multiple
-			// design runs. Read the active credentials again before each call.
-			return serveWorkbenchMCP(os.Stdin, os.Stdout, "multica-figma", client.Tools(), func(name string, raw json.RawMessage) (any, error) {
-				if os.Getenv(agent.TaskEnvFileEnv) != "" {
-					if err := agent.ApplyTaskEnvFileOverlay(); err != nil || os.Getenv("MULTICA_TASK_ID") == "" {
-						return nil, errors.New("no active design run")
-					}
-					defer os.Unsetenv("MULTICA_TOKEN")
-				}
-				return client.Call(name, raw)
-			})
+			return serveWorkbenchMCP(os.Stdin, os.Stdout, "multica-figma", client.Tools(), withActiveTask(client.Call))
 		},
 	}
 	cmd.Flags().String("scope", "", "Private Figma scope file")
 	_ = cmd.MarkFlagRequired("scope")
 	mcpCmd.AddCommand(cmd)
+}
+
+// A pooled provider can keep one MCP process across runs. Resolve the
+// current credentials for every call, including each page of a long read.
+func withActiveTask(call func(string, json.RawMessage) (any, error)) func(string, json.RawMessage) (any, error) {
+	return func(name string, raw json.RawMessage) (any, error) {
+		if os.Getenv(agent.TaskEnvFileEnv) != "" {
+			defer os.Unsetenv("MULTICA_TOKEN")
+			if err := agent.ApplyTaskEnvFileOverlay(); err != nil || os.Getenv("MULTICA_TASK_ID") == "" {
+				return nil, errors.New("no active task")
+			}
+		}
+		return call(name, raw)
+	}
 }
 
 func serveWorkbenchMCP(in io.Reader, out io.Writer, name string, tools []map[string]any, call func(string, json.RawMessage) (any, error)) error {

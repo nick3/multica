@@ -5,19 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/multica-ai/multica/server/internal/cli"
 )
 
 const (
-	ListTool   = "yunxiao_list_assignments"
-	DetailTool = "yunxiao_read_assignment"
+	ProjectsTool = "yunxiao_list_projects"
+	ListTool     = "yunxiao_list_assignments"
+	DetailTool   = "yunxiao_read_assignment"
 )
 
 var itemID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-var categories = []string{"Task", "Req", "Request", "Bug"}
+var categories = []string{"Task", "Req", "Request", "Bug", "Risk", "Milestone", "Epic", "Feature", "Story", "SubTask", "Defect", "Workitem", "TestCase"}
 
 type reader interface {
 	read(string, map[string]any, any) error
@@ -63,11 +67,24 @@ type assignment struct {
 	ID, SerialNumber, Subject, CategoryID, LogicalStatus, StatusStageID, Description string
 	GmtModified                                                                      int64
 	Status                                                                           struct{ Name string }
+	WorkitemType                                                                     struct{ Name string }
 	Space, AssignedTo                                                                struct{ ID string }
 }
 
+func (s Scope) allowsSpace(id string) bool {
+	return itemID.MatchString(id) && (s.AllProjects || s.TaskProject != "" || s.Spaces[id] != "")
+}
+
+// Milestones may have a null category in both list and detail responses.
+func (a assignment) category() string {
+	if a.CategoryID == "" && a.WorkitemType.Name == "里程碑" {
+		return "Milestone"
+	}
+	return a.CategoryID
+}
+
 func (a assignment) check(scope Scope, space string) error {
-	if a.Space.ID != space || scope.Spaces[space] == "" || a.AssignedTo.ID != scope.Account || !slices.Contains(categories, a.CategoryID) || !itemID.MatchString(a.ID) ||
+	if a.Space.ID != space || !scope.allowsSpace(space) || a.AssignedTo.ID != scope.Account || !slices.Contains(categories, a.category()) || !itemID.MatchString(a.ID) ||
 		!itemID.MatchString(a.SerialNumber) || a.GmtModified <= 0 || a.LogicalStatus == "" || a.Status.Name == "" || a.StatusStageID == "" {
 		return errors.New("the assignment, project, or response changed; refresh the list before proceeding")
 	}
@@ -76,6 +93,8 @@ func (a assignment) check(scope Scope, space string) error {
 
 // Brief is the stable part of the MCP response used by scheduled intake.
 type Brief struct {
+	// Context is used for inbox suggestions only. Never send descriptions to the model in a scan report.
+	Context        string `json:"-"`
 	Item           string `json:"item"`
 	Code           string `json:"code"`
 	Category       string `json:"category"`
@@ -100,7 +119,8 @@ type Page struct {
 func (a assignment) brief() Brief {
 	closed := a.LogicalStatus != "NORMAL" || a.StatusStageID == "4" || a.StatusStageID == "5" || slices.Contains([]string{"已关闭", "已完成", "已取消", "已归档", "已拒绝", "已废弃"}, a.Status.Name)
 	title, truncated := clip(a.Subject, 350)
-	return Brief{Item: a.ID, Code: a.SerialNumber, Category: a.CategoryID, Title: title, TitleTruncated: truncated, Status: a.Status.Name, Closed: closed, Updated: a.GmtModified, URL: "https://devops.aliyun.com/projex/task/" + a.SerialNumber}
+	desc, _ := clip(a.Description, 4000)
+	return Brief{Item: a.ID, Context: desc, Code: a.SerialNumber, Category: a.category(), Title: title, TitleTruncated: truncated, Status: a.Status.Name, Closed: closed, Updated: a.GmtModified, URL: "https://devops.aliyun.com/projex/task/" + a.SerialNumber}
 }
 
 func clip(value string, limit int) (string, bool) {
@@ -123,13 +143,22 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 	var in arguments
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
-	if !json.Valid(raw) || dec.Decode(&in) != nil || c.Scope.Spaces[in.Space] == "" || in.Page < 0 || in.Offset < 0 {
+	if !json.Valid(raw) || dec.Decode(&in) != nil || in.Page < 0 || in.Offset < 0 || (name != ProjectsTool && !c.Scope.allowsSpace(in.Space)) {
 		return nil, errors.New("provide an allowed project ID and valid arguments")
 	}
 	if in.Page == 0 {
 		in.Page = 1
 	}
+	if c.Scope.TaskProject != "" {
+		if name != DetailTool || !itemID.MatchString(in.Item) || !c.allowedAssignment(in) {
+			return nil, errors.New("read only the source of the active product assignment")
+		}
+	}
 	switch name {
+	case ProjectsTool:
+		if !c.Scope.AllProjects || in.Space != "" || in.Item != "" || in.Since != "" || in.Offset != 0 {
+			return nil, errors.New("project discovery requires the director connection and a page number")
+		}
 	case ListTool:
 		if in.Item != "" || in.Offset != 0 || in.Page > 200 {
 			return nil, errors.New("use pages 1 to 200 or narrow updated_after")
@@ -152,15 +181,34 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 	}
 	var result any
 	var err error
-	if name == ListTool {
+	switch name {
+	case ProjectsTool:
+		result, err = c.projects(in.Page)
+	case ListTool:
 		result, err = c.list(in)
-	} else {
+	case DetailTool:
 		result, err = c.detail(in)
 	}
 	if err != nil {
 		c.Close()
 	}
 	return result, err
+}
+
+// A product can own assignments from any project. Bind each read to the
+// lead's current Multica task, including a review of its design child.
+func (c *Client) allowedAssignment(in arguments) bool {
+	token := os.Getenv("MULTICA_TOKEN")
+	if !strings.HasPrefix(token, "mat_") || c.Scope.Server != os.Getenv("MULTICA_SERVER_URL") || c.Scope.Workspace != os.Getenv("MULTICA_WORKSPACE_ID") {
+		return false
+	}
+	var source struct {
+		Project                   string `json:"project_id"`
+		Organization, Space, Item string
+	}
+	api := cli.NewAPIClient(c.Scope.Server, c.Scope.Workspace, token)
+	err := api.GetJSON(c.Context, "/api/workbench/assignment", &source)
+	return err == nil && source.Project == c.Scope.TaskProject && source.Organization == c.Scope.Organization && source.Space == in.Space && source.Item == in.Item
 }
 
 func (c *Client) list(in arguments) (Page, error) {
@@ -195,7 +243,8 @@ func (c *Client) list(in arguments) (Page, error) {
 		items = append(items, item.brief())
 		seen[item.ID] = true
 	}
-	return Page{Organization: c.Scope.Organization, Space: in.Space, Name: c.Scope.Spaces[in.Space], Items: items, Page: p.Page, Total: p.Total, HasMore: p.Page < p.TotalPages}, nil
+	name := c.Scope.Spaces[in.Space]
+	return Page{Organization: c.Scope.Organization, Space: in.Space, Name: name, Items: items, Page: p.Page, Total: p.Total, HasMore: p.Page < p.TotalPages}, nil
 }
 
 func (c *Client) detail(in arguments) (any, error) {

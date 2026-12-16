@@ -1,5 +1,11 @@
 {
   "workbench": {
+    "chooseProduct": "選擇產品線",
+    "standardEdition": "標準版",
+    "schoolEdition": "{{school}} · 客製版",
+    "sourcePage": "原稿頁面",
+    "sourceFrame": "原稿畫板",
+    "editionHint": "請核對版本、適用學校與原稿畫板，再貼上同一檔案中獨立草稿頁的連結。授權後，本任務的產品經理與設計師可查閱檔案，設計師可在該頁建立副本。",
     "sourceMissing": "雲效指派清單中已找不到此項，請核對原單。",
     "sourceClosed": "雲效已關閉此項，請核對本機任務。",
     "draftPage": "Figma 草稿頁",

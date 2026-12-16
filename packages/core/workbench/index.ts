@@ -10,6 +10,7 @@ import {
   parseWorkbench,
   type WorkbenchCard,
 } from "./schemas";
+export { productScope } from "./schemas";
 export type { WorkbenchBoard, WorkbenchCard, WorkbenchAgent } from "./schemas";
 export { lanes, groupWork, filterWork, versionChanged, type WorkbenchLane, type WorkGroup } from "./groups";
 
@@ -44,7 +45,7 @@ export async function setDispatch(input: { pilot: string; enabled: boolean }) {
   if (result?.enabled !== input.enabled) throw new Error("Unconfirmed dispatch change");
 }
 
-export async function setDraftPage(input: { id: string; revision: number; link: string }) {
+export async function setDraftPage(input: { id: string; revision: number; link: string; scope?: string }) {
   const raw = await api.request("/api/workbench/draft", {
     method: "POST",
     headers: { "X-Workbench-Request": "1" },
@@ -69,6 +70,7 @@ export async function handoffRequest(input: {
   id: string;
   revision: number;
   leadId: string;
+  projectId?: string;
   status: "in_progress" | "done";
   note?: string;
   description?: string;
@@ -77,7 +79,14 @@ export async function handoffRequest(input: {
   const raw = await api.request(`/api/issues/${id}`, {
     method: "PUT",
     headers: { "X-Workbench-Request": "1" },
-    body: JSON.stringify({ status, expected_revision: revision, handoff_note: note, description }),
+    body: JSON.stringify({
+      status,
+      expected_revision: revision,
+      handoff_note: note,
+      description,
+      project_id: input.projectId,
+      enter_workflow_step: !!input.projectId,
+    }),
   });
   const result = parseWorkbench(raw, handoffSchema, "handoff");
   if (result?.id !== id || result.status !== status) throw new Error("Unconfirmed handoff");

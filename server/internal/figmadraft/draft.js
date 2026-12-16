@@ -1,5 +1,5 @@
 // The controller supplies a JSON plan, never an executable expression.
-async function createDraft({ page, key, plan }) {
+async function createDraft({ page, sourcePage, key, plan }) {
   const destination = await figma.getNodeByIdAsync(page);
   if (!destination || destination.type !== "PAGE") throw new Error("Select a draft page");
   await figma.setCurrentPageAsync(destination);
@@ -17,6 +17,9 @@ async function createDraft({ page, key, plan }) {
   const source = await figma.getNodeByIdAsync(plan.node);
   if (!source || source.type !== "FRAME" || source.parent?.type !== "PAGE") {
     throw new Error("Choose a top-level source frame");
+  }
+  if (sourcePage && (source.parent.id !== sourcePage || sourcePage === page)) {
+    throw new Error("Check the source page for this product edition");
   }
   const layers = new Map([[source.id, source]]);
   for (const layer of source.findAll(() => true)) layers.set(layer.id, layer);

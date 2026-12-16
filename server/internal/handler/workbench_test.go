@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"encoding/json"
+	"github.com/jackc/pgx/v5/pgtype"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -212,7 +214,7 @@ func TestWorkbenchBindExistingIssue(t *testing.T) {
 	if card["question"] != "Which version?" || card["source"] != "org/existing" || card["version"] != float64(101) || len(card["source_hash"].(string)) != 64 {
 		t.Fatal("missing original question or source URL")
 	}
-	for _, key := range []string{sourceKey, sourceSpace, sourceObserved, sourceVersion, sourceAvailability, draftKey} {
+	for _, key := range []string{scopeKey, sourceName, sourceKey, sourceSpace, sourceObserved, sourceVersion, sourceAvailability, draftKey} {
 		req := workbenchRequest(t, "/api/issues/"+id+"/metadata/"+key, map[string]any{"value": "replaced"})
 		req = withURLParam(withURLParam(req, "id", id), "key", key)
 		testutil.Call(t, h.SetIssueMetadataKey, req).Want(403)
@@ -342,9 +344,20 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	}
 	h := useWorkbenchForTest(t, project, pilotID)
 	h.Workbench.director = parseUUID(director)
+	h.Workbench.organization = "org"
+	h.Workbench.routes = nil
+	h.Workbench.products = map[pgtype.UUID]workbenchProduct{parseUUID(project): {Project: parseUUID(project), Lead: parseUUID(pm), Hints: []string{"product"}, Designs: []workbenchDesign{
+		{File: "exampleFile", Page: "2:1", Edition: "standard"},
+		{File: "exampleFile", Page: "2:2", Edition: "school", School: "North"},
+		{File: "exampleFile", Page: "2:3", Edition: "school", School: "South"},
+		{File: "exampleFile", Page: "2:4", Edition: "school", School: "North"},
+	}}}
+	inbox := dbfx.Project(t, "Inbox", testutil.Cols{"visibility": "private"})
+	addProjectMemberRow(t, inbox, testUserID)
+	h.Workbench.inbox = parseUUID(inbox)
 	intake := func(item, title, taskID string, want int) IssueResponse {
 		t.Helper()
-		req := workbenchRequest(t, "/api/workbench/intake", workbenchIntakeRequest{Organization: "org", Space: "test", Item: item, Title: title, Project: project, Updated: 100, Dispatch: true})
+		req := workbenchRequest(t, "/api/workbench/intake", workbenchIntakeRequest{Organization: "org", Space: "new-source", Name: "North", Item: item, Title: title, Project: project, Updated: 100, Dispatch: true})
 		req.Header.Set("X-Actor-Source", "task_token")
 		req.Header.Set("X-Agent-ID", director)
 		req.Header.Set("X-Task-ID", taskID)
@@ -381,6 +394,20 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	setDispatch(true)
 	checkSettings(`{}`, true)
 	defer setDispatch(false)
+	register := func(items []workbenchCandidate, want int) {
+		t.Helper()
+		req := workbenchRequest(t, "/api/workbench/candidates", items)
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", director)
+		req.Header.Set("X-Task-ID", claim.ID)
+		testutil.Call(t, h.SetWorkbenchCandidates, req).Want(want)
+	}
+	items := []workbenchCandidate{{Source: "new-source/source-1", Name: "North", Version: 100}, {Source: "new-source/source-2", Name: "North", Version: 100}}
+	intake("source-1", "No candidate set", claim.ID, 403)
+	register(items, 200)
+	register(items, 200)
+	register(append(items, workbenchCandidate{Source: "new-source/other", Name: "North", Version: 100}), 409)
+	intake("other", "Unlisted assignment", claim.ID, 403)
 	root := intake("source-1", "Simulated product request", claim.ID, 201).ID
 	cleanupAutopilotChildIssue(t, root)
 	if replay := intake("source-1", "New title", claim.ID, 200); replay.ID != root {
@@ -394,12 +421,12 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	planReq.Header.Set("X-Agent-ID", director)
 	planReq.Header.Set("X-Task-ID", claim.ID)
 	var scan struct {
-		Dispatch bool                      `json:"auto_dispatch"`
-		Known    map[string]int64          `json:"known"`
-		Routes   map[string]workbenchRoute `json:"routes"`
+		Dispatch bool                `json:"auto_dispatch"`
+		Known    map[string]int64    `json:"known"`
+		Products map[string][]string `json:"products"`
 	}
 	testutil.Call(t, h.WorkbenchIntakePlan, planReq).Want(200).JSON(&scan)
-	if !scan.Dispatch || scan.Known["org/source-1"] != 100 || !scan.Routes["org/test"].Dispatch {
+	if !scan.Dispatch || scan.Known["org/source-1"] != 100 || len(scan.Products[project]) != 1 {
 		t.Fatal("incorrect intake plan")
 	}
 	finish(claim.ID)
@@ -435,9 +462,69 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	if card := readWorkbenchCard(t, h, root); card["question_id"] != nil {
 		t.Error("answered question still open")
 	}
-	move(plain, pm, start(plain, pm, "in_progress"), report)
+	scopeCall := func(task, agent string, input productDecisionRequest, code int) {
+		t.Helper()
+		req := workbenchRequest(t, "/api/workbench/scope", input)
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", agent)
+		req.Header.Set("X-Task-ID", task)
+		testutil.Call(t, h.SetWorkbenchScope, req).Want(code)
+	}
+	checkSource := func(task, agent string, want int) {
+		t.Helper()
+		req := workbenchRequest(t, "/api/workbench/assignment", nil)
+		req.Method = "GET"
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", agent)
+		req.Header.Set("X-Task-ID", task)
+		res := testutil.Call(t, h.WorkbenchAssignment, req).Want(want)
+		if want == 200 {
+			var data struct{ Space, Item string }
+			res.JSON(&data)
+			if data.Space != "new-source" || data.Item != "source-1" {
+				t.Fatal("wrong source")
+			}
+		}
+	}
+	currentRevision := func(id string) int64 { return int64(readWorkbenchCard(t, h, id)["revision"].(float64)) }
+	shared := start(plain, pm, "in_progress")
+	agentUpdateIssue(t, plain, pm, shared, map[string]any{"status": report}).Want(409)
+	standard := productDecisionRequest{ID: plain, Version: 100, Revision: currentRevision(plain), Edition: "standard", Reason: "Reusable filtering for all customers"}
+	scopeCall(shared, pm, standard, 200)
+	scopeCall(shared, pm, standard, 200)
+	move(plain, pm, shared, report)
 	plan := start(root, pm, "in_progress")
+	checkSource(plan, pm, 200)
+	checkSource(plan, ux, 403)
+	const fig = "https://www.figma.com/design/exampleFile/?node-id="
+	decision := productDecisionRequest{ID: root, Version: 99, Revision: currentRevision(root), Edition: "school", School: "North", Reason: "Local review process", Page: fig + "2-2", Frame: fig + "3-4"}
+	scopeCall(plan, pm, decision, 409)
+	decision.Version = 100
+	scopeCall(plan, ux, decision, 403)
+	decision.School = ""
+	scopeCall(plan, pm, decision, 400)
+	decision.School = "South"
+	scopeCall(plan, pm, decision, 409)
+	decision.Page = fig + "2-3"
+	scopeCall(plan, pm, decision, 409)
+	decision.School = "North"
+	decision.Page = fig + "2-1"
+	scopeCall(plan, pm, decision, 409)
+	decision.Page = fig + "2-2"
+	scopeCall(plan, pm, decision, 200)
+	scope, ok := readWorkbenchCard(t, h, root)["product_scope"].(string)
+	var stored productScope
+	if !ok || json.Unmarshal([]byte(scope), &stored) != nil || stored.School != "North" || stored.Frame != "3:4" {
+		t.Fatal("missing scope")
+	}
+	agentUpdateIssue(t, root, pm, plan, map[string]any{"status": report}).Want(409)
 	child := create(pm, plan, "Simulated design", design, root)
+	if readWorkbenchCard(t, h, child)["product_scope"] != scope {
+		t.Fatal("design lost the selected edition")
+	}
+	decision.Revision = currentRevision(root)
+	decision.Reason = "Revised"
+	scopeCall(plan, pm, decision, 409)
 	delegate := func(state string, want int) {
 		req := newRequest("POST", "/api/issues?workspace_id="+testWorkspaceID, map[string]any{"parent_issue_id": root, "title": "Retry", "status": state})
 		req.Header.Set("X-Actor-Source", "task_token")
@@ -455,7 +542,7 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	delegate(design, 200)
 	grant := workbenchRequest(t, "/api/workbench/draft", map[string]any{
 		"id": root, "revision": readWorkbenchCard(t, h, root)["revision"],
-		"link": "https://www.figma.com/design/exampleFile/Draft?node-id=1-2",
+		"scope": scope, "link": "https://www.figma.com/design/exampleFile/Draft?node-id=1-2",
 	})
 	testutil.Call(t, h.SetWorkbenchDraft, grant).Want(200)
 	delegate(design, 200)
@@ -494,17 +581,24 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 		}
 	}
 	checkDraft(firstDesign, ux, 403)
+	agentUpdateIssue(t, child, ux, firstDesign, map[string]any{"status": review}).Want(409)
 	setPage := func(link string, revision int64, want int) {
 		t.Helper()
-		req := workbenchRequest(t, "/api/workbench/draft", map[string]any{"id": root, "revision": revision, "link": link})
+		req := workbenchRequest(t, "/api/workbench/draft", map[string]any{"id": root, "revision": revision, "link": link, "scope": scope})
 		testutil.Call(t, h.SetWorkbenchDraft, req).Want(want)
 	}
 	readRevision := func() int64 { return int64(readWorkbenchCard(t, h, root)["revision"].(float64)) }
 	rev := readRevision()
 	setPage("https://example.test/design/exampleFile/?node-id=1-2", rev, 400)
+	setPage("https://www.figma.com/design/wrongFile/?node-id=1-2", rev, 409)
+	setPage(fig+"2-1", rev, 409)
+	setPage(fig+"2-2", rev, 409)
+	setPage(fig+"2-3", rev, 409)
+	setPage(fig+"2-4", rev, 409)
 	setPage("https://www.figma.com/design/exampleFile/Draft?node-id=1-2&t=discard", rev, 200)
 	setPage("", rev, 409)
 	checkDraft(firstDesign, ux, 200)
+	checkSource(firstDesign, ux, 403)
 	checkDraft(firstDesign, pm, 403)
 	setPage("", readRevision(), 200)
 	checkDraft(firstDesign, ux, 403)
@@ -513,6 +607,7 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	checkDraft(firstDesign, ux, 403)
 	firstReview := start(child, pm, review)
 	checkDraft(firstReview, pm, 403)
+	checkSource(firstReview, pm, 200)
 	move(child, pm, firstReview, design)
 	move(child, ux, start(child, ux, design), review)
 	move(child, pm, start(child, pm, review), "done")

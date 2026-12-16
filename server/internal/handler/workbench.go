@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -18,13 +19,30 @@ import (
 // The board uses the same workspace, issues and run history as the rest of
 // Multica. Import rights belong to one run-only automation and its owner.
 type PersonalWorkbench struct {
-	workspace pgtype.UUID
-	owner     pgtype.UUID
-	origin    string
-	pilot     pgtype.UUID
-	director  pgtype.UUID
-	routes    map[string]workbenchRoute
-	inbox     pgtype.UUID
+	workspace    pgtype.UUID
+	owner        pgtype.UUID
+	origin       string
+	pilot        pgtype.UUID
+	director     pgtype.UUID
+	routes       map[string]workbenchRoute
+	inbox        pgtype.UUID
+	organization string
+	products     map[pgtype.UUID]workbenchProduct
+}
+
+// Products are destinations, independent of the source project directory.
+type workbenchProduct struct {
+	Project pgtype.UUID       `json:"project_id"`
+	Lead    pgtype.UUID       `json:"lead_id"`
+	Hints   []string          `json:"hints"`
+	Designs []workbenchDesign `json:"designs"`
+}
+
+type workbenchDesign struct {
+	File    string `json:"file"`
+	Page    string `json:"page"`
+	Edition string `json:"edition"`
+	School  string `json:"school"`
 }
 
 type workbenchRoute struct {
@@ -47,12 +65,14 @@ func NewPersonalWorkbench(origin string) *PersonalWorkbench {
 		return cfg
 	}
 	var intake struct {
-		Pilot    pgtype.UUID               `json:"autopilot_id"`
-		Director pgtype.UUID               `json:"director_id"`
-		Routes   map[string]workbenchRoute `json:"routes"`
-		Inbox    pgtype.UUID               `json:"inbox"`
+		Organization string                    `json:"organization"`
+		Products     []workbenchProduct        `json:"products"`
+		Pilot        pgtype.UUID               `json:"autopilot_id"`
+		Director     pgtype.UUID               `json:"director_id"`
+		Routes       map[string]workbenchRoute `json:"routes"`
+		Inbox        pgtype.UUID               `json:"inbox"`
 	}
-	if json.Unmarshal([]byte(raw), &intake) != nil || !intake.Pilot.Valid || !intake.Director.Valid || len(intake.Routes) == 0 {
+	if json.Unmarshal([]byte(raw), &intake) != nil || !intake.Pilot.Valid || !intake.Director.Valid || (len(intake.Routes) == 0) == (len(intake.Products) == 0) {
 		slog.Warn("workbench intake disabled: invalid automation scope")
 		return cfg
 	}
@@ -61,6 +81,32 @@ func NewPersonalWorkbench(origin string) *PersonalWorkbench {
 			slog.Warn("workbench intake disabled: invalid destination")
 			return cfg
 		}
+	}
+	if len(intake.Products) > 0 {
+		if !sourcePart.MatchString(intake.Organization) || !intake.Inbox.Valid {
+			slog.Warn("workbench intake disabled: missing source organization or triage inbox")
+			return cfg
+		}
+		products := make(map[pgtype.UUID]workbenchProduct)
+		leads := make(map[pgtype.UUID]bool)
+		pages := make(map[string]bool)
+		for _, p := range intake.Products {
+			if !p.Project.Valid || !p.Lead.Valid || p.Lead == intake.Director || p.Project == intake.Inbox || products[p.Project].Project.Valid || leads[p.Lead] {
+				slog.Warn("workbench intake disabled: invalid product or lead")
+				return cfg
+			}
+			for _, d := range p.Designs {
+				key := d.File + "/" + d.Page
+				if pages[key] || !pageIDRE.MatchString(d.Page) || !filePathRE.MatchString("/design/"+d.File) || strings.Contains(d.File, "/") || !validEdition(d.Edition, d.School) {
+					slog.Warn("workbench intake disabled: ambiguous design page")
+					return cfg
+				}
+				pages[key] = true
+			}
+			products[p.Project] = p
+			leads[p.Lead] = true
+		}
+		cfg.organization, cfg.products = intake.Organization, products
 	}
 	cfg.pilot, cfg.director = intake.Pilot, intake.Director
 	cfg.routes, cfg.inbox = intake.Routes, intake.Inbox

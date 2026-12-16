@@ -46,6 +46,7 @@ func (h *Handler) SetWorkbenchDraft(w http.ResponseWriter, r *http.Request) {
 		ID       string  `json:"id"`
 		Revision int64   `json:"revision"`
 		Link     *string `json:"link"`
+		Scope    string  `json:"scope"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req) != nil || req.Link == nil {
 		writeError(w, 400, "missing draft link")
@@ -70,6 +71,12 @@ func (h *Handler) SetWorkbenchDraft(w http.ResponseWriter, r *http.Request) {
 		source, managed := h.Workbench.sourceOf(row)
 		if !managed || row.Revision != req.Revision || row.ParentIssueID.Valid || (link != "" && (source.paused() || row.Status == "done" || row.Status == "cancelled")) {
 			return row, errors.New("stale draft target")
+		}
+		if link != "" && len(h.Workbench.products) > 0 {
+			decision, ok := h.Workbench.productDecision(row)
+			if !ok || decision.File != file || decision.Page == page || decision.Frame == page || req.Scope != scopeText(row) || !h.Workbench.matchesDesign(decision, page, true) {
+				return row, errors.New("wrong product, edition, school or draft page")
+			}
 		}
 		current := parseIssueMetadata(row.Metadata)[draftKey]
 		if link == "" {
@@ -143,11 +150,56 @@ func (h *Handler) WorkbenchDraft(w http.ResponseWriter, r *http.Request) {
 		deny()
 		return
 	}
-	grant, _ := parseIssueMetadata(root.Metadata)[draftKey].(string)
-	parts := strings.Split(grant, "/")
-	if len(parts) != 3 || parts[0] != strconv.FormatInt(source.Version, 10) || !pageIDRE.MatchString(parts[2]) {
+	file, page, decision, ok := cfg.authorizedDesign(root)
+	if !ok {
 		deny()
 		return
 	}
-	writeJSON(w, 200, map[string]any{"file": parts[1], "page": parts[2], "issue": child.ID, "version": source.Version, "revision": child.Revision})
+	grant := map[string]any{"file": file, "page": page, "issue": child.ID, "version": source.Version, "revision": child.Revision}
+	if len(cfg.products) > 0 {
+		if cfg.products[root.ProjectID].Lead != root.AssigneeID || scopeText(root) != scopeText(child) {
+			deny()
+			return
+		}
+		grant["source_page"], grant["source_frame"] = decision.Page, decision.Frame
+		grant["edition"], grant["school"] = decision.Edition, decision.School
+	}
+	writeJSON(w, 200, grant)
+}
+
+func (cfg *PersonalWorkbench) authorizedDesign(root db.Issue) (string, string, productScope, bool) {
+	source, ok := cfg.sourceOf(root)
+	grant, _ := parseIssueMetadata(root.Metadata)[draftKey].(string)
+	parts := strings.Split(grant, "/")
+	if !ok || source.paused() || len(parts) != 3 || parts[0] != strconv.FormatInt(source.Version, 10) || !pageIDRE.MatchString(parts[2]) {
+		return "", "", productScope{}, false
+	}
+	if len(cfg.products) == 0 {
+		return parts[1], parts[2], productScope{}, true
+	}
+	decision, ok := cfg.productDecision(root)
+	if !ok || decision.File != parts[1] || decision.Page == parts[2] || decision.Frame == parts[2] || !cfg.matchesDesign(decision, parts[2], true) {
+		return "", "", productScope{}, false
+	}
+	return parts[1], parts[2], decision, true
+}
+
+// Let the lead inspect an owner-confirmed school file for this assignment
+// without adding that file to any agent's permanent access list.
+func (h *Handler) WorkbenchDesignFile(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	root, ok := h.activeProductRequest(r)
+	if !ok {
+		writeError(w, 403, "need the current product assignment")
+		return
+	}
+	if !h.requireProjectVisible(w, r, uuidToString(root.WorkspaceID), root.ProjectID, 404, "project not found") {
+		return
+	}
+	file, _, _, ok := h.Workbench.authorizedDesign(root)
+	if !ok {
+		writeError(w, 403, "confirm this edition's design file on the request first")
+		return
+	}
+	writeJSON(w, 200, map[string]string{"file": file})
 }

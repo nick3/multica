@@ -27,6 +27,7 @@ var compose string
 var nodePattern = regexp.MustCompile(`^I?[0-9]+:[0-9]+(?:;[0-9]+:[0-9]+)*$`)
 
 type scope struct {
+	TaskFiles bool     `json:"task_files"`
 	Codex     string   `json:"codex"`
 	Files     []string `json:"files"`
 	Drafts    bool     `json:"drafts"`
@@ -51,7 +52,7 @@ func New(ctx context.Context, path string) (*Client, error) {
 	if c.sessionID != "" && uuid.Validate(c.sessionID) != nil {
 		return nil, errors.New("expected an existing Figma session ID")
 	}
-	if json.Unmarshal(data, &c.scope) != nil || !filepath.IsAbs(c.scope.Codex) || len(c.scope.Files) == 0 || (c.scope.Drafts && (c.scope.Server == "" || c.scope.Workspace == "")) {
+	if json.Unmarshal(data, &c.scope) != nil || !filepath.IsAbs(c.scope.Codex) || (!c.scope.TaskFiles && len(c.scope.Files) == 0) || ((c.scope.Drafts || c.scope.TaskFiles) && (c.scope.Server == "" || c.scope.Workspace == "")) {
 		return nil, errors.New("configure the Codex executable, allowed Figma files and draft workspace")
 	}
 	return c, nil
@@ -91,14 +92,33 @@ func (c *Client) connect(file string) error {
 }
 
 type grant struct {
-	File     string `json:"file"`
-	Page     string `json:"page"`
-	Issue    string `json:"issue"`
-	Version  int64  `json:"version"`
-	Revision int64  `json:"revision"`
+	SourcePage  string `json:"source_page"`
+	SourceFrame string `json:"source_frame"`
+	File        string `json:"file"`
+	Page        string `json:"page"`
+	Issue       string `json:"issue"`
+	Version     int64  `json:"version"`
+	Revision    int64  `json:"revision"`
 }
 
-func (c *Client) destination(file string) (grant, error) {
+func (c *Client) canReadFile(file string) bool {
+	if slices.Contains(c.scope.Files, file) {
+		return true
+	}
+	token := os.Getenv("MULTICA_TOKEN")
+	if !c.scope.TaskFiles || file == "" || !strings.HasPrefix(token, "mat_") || c.scope.Server != os.Getenv("MULTICA_SERVER_URL") || c.scope.Workspace != os.Getenv("MULTICA_WORKSPACE_ID") {
+		return false
+	}
+	path := "/api/workbench/design-file"
+	if c.scope.Drafts {
+		path = "/api/workbench/draft"
+	}
+	var allowed struct{ File string }
+	api := cli.NewAPIClient(c.scope.Server, c.scope.Workspace, token)
+	return api.GetJSON(c.ctx, path, &allowed) == nil && allowed.File == file
+}
+
+func (c *Client) destination(file, node string) (grant, error) {
 	var dest grant
 	token := os.Getenv("MULTICA_TOKEN")
 	if !c.scope.Drafts || !strings.HasPrefix(token, "mat_") || c.scope.Server != os.Getenv("MULTICA_SERVER_URL") || c.scope.Workspace != os.Getenv("MULTICA_WORKSPACE_ID") {
@@ -107,6 +127,9 @@ func (c *Client) destination(file string) (grant, error) {
 	api := cli.NewAPIClient(c.scope.Server, c.scope.Workspace, token)
 	if err := api.GetJSON(c.ctx, "/api/workbench/draft", &dest); err != nil || dest.File != file || !nodePattern.MatchString(dest.Page) || dest.Version <= 0 || dest.Revision <= 0 || uuid.Validate(dest.Issue) != nil {
 		return grant{}, errors.New("ask the owner to select a draft page on the latest parent request")
+	}
+	if dest.SourceFrame != "" && (dest.SourceFrame != node || !nodePattern.MatchString(dest.SourcePage) || dest.SourcePage == dest.Page) {
+		return grant{}, errors.New("use the exact source frame for the approved edition")
 	}
 	return dest, nil
 }
@@ -150,7 +173,7 @@ func draftCode(dest grant, in input) (string, error) {
 		return "", err
 	}
 	key := fmt.Sprintf("%s-%d-%x", dest.Issue, dest.Version, sha256.Sum256(plan))
-	opts, _ := json.Marshal(map[string]any{"page": dest.Page, "key": key, "plan": in})
+	opts, _ := json.Marshal(map[string]any{"page": dest.Page, "sourcePage": dest.SourcePage, "key": key, "plan": in})
 	// Two encodings keep even unusual text strictly data, outside object
 	// literal syntax. No fragment of the plan is interpreted as script.
 	literal, _ := json.Marshal(string(opts))
@@ -161,7 +184,7 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 	var in input
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if len(raw) > 128<<10 || !json.Valid(raw) || dec.Decode(&in) != nil || !slices.Contains(c.scope.Files, in.File) || !nodePattern.MatchString(in.Node) {
+	if len(raw) > 128<<10 || !json.Valid(raw) || dec.Decode(&in) != nil || !nodePattern.MatchString(in.Node) || !c.canReadFile(in.File) {
 		return nil, errors.New("use an allowed Figma file and an exact node ID")
 	}
 	args := map[string]any{"fileKey": in.File, "nodeId": in.Node}
@@ -185,7 +208,7 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 	}
 	if method == "use_figma" {
 		// Fail before opening the connector if this is not an authorized run.
-		if _, err := c.destination(in.File); err != nil {
+		if _, err := c.destination(in.File, in.Node); err != nil {
 			return nil, err
 		}
 	}
@@ -193,7 +216,7 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if method == "use_figma" {
-		dest, err := c.destination(in.File)
+		dest, err := c.destination(in.File, in.Node)
 		if err != nil {
 			return nil, err
 		}

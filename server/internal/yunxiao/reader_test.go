@@ -86,7 +86,7 @@ func TestAssignmentScanRejectsAmbiguousRead(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(batch["alpha"]) != 51 || !batch["alpha"][50].Closed || batch["alpha"][0].Closed {
+			if err != nil || len(batch.Items["alpha"]) != 51 || !batch.Items["alpha"][50].Closed || batch.Items["alpha"][0].Closed {
 				t.Fatalf("bad scan %v", err)
 			}
 		})

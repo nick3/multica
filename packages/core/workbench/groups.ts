@@ -1,4 +1,4 @@
-import type { WorkbenchAgent, WorkbenchBoard, WorkbenchCard } from "./schemas";
+import { productScope, type WorkbenchAgent, type WorkbenchBoard, type WorkbenchCard } from "./schemas";
 
 export const lanes = ["inbox", "doing", "blocked", "waiting", "done"] as const;
 export type WorkbenchLane = (typeof lanes)[number];
@@ -11,6 +11,7 @@ function classify(item: WorkbenchCard, agent?: WorkbenchAgent) {
   if (item.category === "done" || item.category === "closed") return "done";
   if (item.availability === "missing") return "sourceMissing";
   if (item.availability === "closed") return "sourceClosed";
+  if (item.needs_product) return "chooseProduct";
   if (item.question_id || item.question) return "question";
   if (item.status === "in_review" && (item.mine || !item.assignee_id)) return "acceptance";
   if (item.mine) return "assigned";
@@ -31,6 +32,7 @@ const reasonLanes: Record<Reason, WorkbenchLane> = {
   sourceMissing: "waiting",
   sourceClosed: "waiting",
   question: "waiting",
+  chooseProduct: "waiting",
   acceptance: "waiting",
   assigned: "waiting",
   unassigned: "blocked",
@@ -114,6 +116,8 @@ export function groupWork(board: WorkbenchBoard) {
         item.identifier,
         item.title,
         item.question,
+        item.space_name,
+        productScope(item)?.school,
         agent(item)?.name,
         projects.get(item.project_id),
       ])

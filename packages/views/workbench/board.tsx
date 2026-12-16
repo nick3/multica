@@ -6,6 +6,7 @@ import { issueRouteRef, useWorkspacePaths } from "@multica/core/paths";
 import {
   acknowledgeSource,
   lanes,
+  productScope,
   workbenchKeys,
   type WorkGroup,
   type WorkbenchLane,
@@ -69,6 +70,7 @@ function Card({
   const stamp = useStamp();
   const label = useStatusLabel(wsId);
   const { root, current, children, person, reason, project } = row;
+  const scope = productScope(root);
   const child = current.id !== root.id;
   const target = paths.issueDetail(issueRouteRef(current));
   const href =
@@ -98,6 +100,18 @@ function Card({
               {root.title}
             </AppLink>
           </h3>
+          {(root.space_name || scope) && (
+            <div className="flex flex-wrap gap-x-2 text-label text-muted-foreground">
+              {root.space_name && <span className="truncate" title={root.space_name}>{root.space_name}</span>}
+              {scope && (
+                <span className="font-medium text-foreground">
+                  {scope.edition === "school"
+                    ? t(($) => $.workbench.schoolEdition, { school: scope.school })
+                    : t(($) => $.workbench.standardEdition)}
+                </span>
+              )}
+            </div>
+          )}
           {child && (
             <p className="flex gap-1.5 text-label text-muted-foreground">
               <CornerDownRight className="mt-0.5 size-3.5 shrink-0" />

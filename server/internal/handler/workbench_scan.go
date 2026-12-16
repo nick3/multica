@@ -82,7 +82,7 @@ func (h *Handler) dispatchEnabled(r *http.Request) bool {
 // visibility still applies, including if access was removed since setup.
 func (h *Handler) WorkbenchIntakePlan(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !h.canIntake(r) {
+	if _, ok := h.intakeTask(r); !ok {
 		writeError(w, http.StatusForbidden, "not an authorized intake run")
 		return
 	}
@@ -98,6 +98,16 @@ func (h *Handler) WorkbenchIntakePlan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx := r.Context()
+	products := make(map[string][]string)
+	for id, product := range cfg.products {
+		if hidden.CanSeeProject(id) {
+			products[uuidToString(id)] = product.Hints
+		}
+	}
+	if len(cfg.products) > 0 && (!hidden.CanSeeProject(cfg.inbox) || len(products) != len(cfg.products)) {
+		writeError(w, 403, "check access to all product inboxes")
+		return
+	}
 	var known, tracked json.RawMessage
 	tx, err := h.TxStarter.Begin(ctx)
 	if err == nil {
@@ -105,8 +115,8 @@ func (h *Handler) WorkbenchIntakePlan(w http.ResponseWriter, r *http.Request) {
             greatest(i.metadata->'workbench.version',i.metadata->'workbench.observed')),'{}'),
             coalesce(jsonb_object_agg(i.metadata->>'workbench.source',jsonb_build_object(
                 'space',i.metadata->>'workbench.space','project_id',i.project_id,
-                'availability',coalesce(i.metadata->>'workbench.availability','open')))
-                FILTER (WHERE i.status NOT IN ('done','cancelled')),'{}')
+                'availability',coalesce(i.metadata->>'workbench.availability','open'),
+                'finished',i.status IN ('done','cancelled'))),'{}')
             FROM issue i JOIN project p ON p.id=i.project_id AND p.workspace_id=i.workspace_id
             WHERE i.workspace_id=$1 AND p.archived_at IS NULL AND p.visibility='private'
             AND NOT(p.id=ANY(COALESCE($2::uuid[],'{}'))) AND i.metadata->>'workbench.source' IS NOT NULL`, cfg.workspace, hidden.Param()).Scan(&known, &tracked)
@@ -116,5 +126,6 @@ func (h *Handler) WorkbenchIntakePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read intake versions")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"autopilot_id": cfg.pilot, "auto_dispatch": h.dispatchEnabled(r), "routes": routes, "known": known, "tracked": tracked})
+	writeJSON(w, http.StatusOK, map[string]any{"autopilot_id": cfg.pilot, "auto_dispatch": h.dispatchEnabled(r), "routes": routes, "known": known, "tracked": tracked,
+		"organization": cfg.organization, "products": products, "inbox": cfg.inbox})
 }

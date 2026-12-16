@@ -1,5 +1,11 @@
 {
   "workbench": {
+    "chooseProduct": "製品を選択",
+    "standardEdition": "標準版",
+    "schoolEdition": "{{school}} 専用版",
+    "sourcePage": "元のページ",
+    "sourceFrame": "元のフレーム",
+    "editionHint": "版、対象校、元のフレームを確認し、同じファイル内の別の下書きページのリンクを貼り付けます。承認すると担当者がファイルを閲覧でき、担当デザイナーがそのページにコピーを作成できます。",
     "sourceMissing": "雲効の担当一覧から外れています。元のタスクを確認してください。",
     "sourceClosed": "雲効で終了しました。ローカルのタスクを確認してください。",
     "draftPage": "Figma の下書きページ",

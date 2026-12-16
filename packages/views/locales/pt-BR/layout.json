@@ -1,5 +1,11 @@
 {
   "workbench": {
+    "chooseProduct": "Selecionar produto",
+    "standardEdition": "Versão padrão",
+    "schoolEdition": "Versão para {{school}}",
+    "sourcePage": "Página de origem",
+    "sourceFrame": "Quadro de origem",
+    "editionHint": "Confira a versão, a instituição e o quadro de origem. Cole o link de outra página de rascunhos no mesmo arquivo. A aprovação permite que a equipe consulte o arquivo para esta solicitação e que o designer crie cópias nessa página.",
     "sourceMissing": "Fora das suas atribuições do Yunxiao. Confira a tarefa original.",
     "sourceClosed": "Encerrada no Yunxiao. Confira a tarefa local.",
     "draftPage": "Página de rascunhos do Figma",

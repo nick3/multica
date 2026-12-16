@@ -19,6 +19,10 @@ type Scope struct {
 	Organization string            `json:"organization"`
 	Account      string            `json:"account"`
 	Spaces       map[string]string `json:"spaces"`
+	AllProjects  bool              `json:"all_projects"`
+	TaskProject  string            `json:"task_project"`
+	Workspace    string            `json:"workspace"`
+	Server       string            `json:"server"`
 }
 
 func LoadScope(path string) (Scope, error) {
@@ -27,8 +31,16 @@ func LoadScope(path string) (Scope, error) {
 	if err != nil {
 		return scope, err
 	}
-	if json.Unmarshal(data, &scope) != nil || !filepath.IsAbs(scope.Codex) || scope.Account == "" || scope.Organization == "" || len(scope.Spaces) == 0 {
-		return scope, errors.New("configure the Codex executable, organization, account and project IDs")
+	if json.Unmarshal(data, &scope) != nil || !filepath.IsAbs(scope.Codex) || scope.Account == "" || !itemID.MatchString(scope.Organization) {
+		return scope, errors.New("configure the Codex executable, organization and account")
+	}
+	switch {
+	case scope.TaskProject != "":
+		if scope.AllProjects || len(scope.Spaces) > 0 || scope.Workspace == "" || scope.Server == "" {
+			return scope, errors.New("select only the assigned product and its workspace")
+		}
+	case scope.AllProjects == (len(scope.Spaces) > 0):
+		return scope, errors.New("choose either project discovery or specific projects")
 	}
 	for id, name := range scope.Spaces {
 		if id == "" || name == "" {
@@ -82,7 +94,10 @@ func (c *connector) checkTools() error {
 
 func (c *connector) read(method string, args map[string]any, dest any) error {
 	switch method {
-	case "get_current_user", "search_workitems", "get_work_item", "list_work_item_comments":
+	case "get_current_user", "search_projects", "search_workitems", "get_work_item", "list_work_item_comments":
+		if !c.session.Tools[c.prefix+"."+method].Annotations.ReadOnlyHint {
+			return errors.New("a read-only Yunxiao connection is required")
+		}
 	default:
 		return errors.New("unsupported read operation")
 	}

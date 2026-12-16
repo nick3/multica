@@ -30,6 +30,9 @@ const card = z.object({
   run_status: text,
   source: text,
   source_hash: text,
+  space_name: text,
+  product_scope: text,
+  needs_product: yes,
   revision: number,
   version: number,
   observed: number,
@@ -42,6 +45,7 @@ const project = z.object({
   lead_id: text,
   lead_type: text,
   workflow_id: text,
+  product: yes,
 });
 const agent = z.object({
   id: z.uuid(),
@@ -71,6 +75,33 @@ export const boardSchema = z.object({
   automations: z.array(automation).default([]),
   folders: z.array(z.object({ id: z.uuid(), title: z.string() })).default([]),
 });
+const scopeSchema = z.object({
+  project_id: z.uuid(),
+  version: z.number().int().positive(),
+  edition: z.enum(["standard", "school"]),
+  school: text,
+  reason: z.string().min(1),
+  file: text,
+  page: text,
+  frame: text,
+});
+
+// Issue metadata is a flat map of primitives. The scope snapshot is stored
+// as one string so all participants see the same edition and baseline.
+export function productScope(card: WorkbenchCard) {
+  if (!card.product_scope || card.observed > card.version) return null;
+  try {
+    const result = scopeSchema.safeParse(JSON.parse(card.product_scope));
+    if (!result.success) return null;
+    const scope = result.data;
+    if (scope.project_id !== card.project_id || scope.version !== card.version) return null;
+    if ((scope.edition === "school") !== Boolean(scope.school)) return null;
+    return scope;
+  } catch {
+    return null;
+  }
+}
+
 export const accessSchema = z.object({ enabled: yes });
 export const dispatchSchema = z.object({ enabled: z.boolean() });
 export const ackSchema = z.object({ acknowledged: yes });

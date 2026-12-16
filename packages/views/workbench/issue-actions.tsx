@@ -7,6 +7,7 @@ import { issueKeys } from "@multica/core/issues/queries";
 import type { Issue } from "@multica/core/types";
 import {
   handoffRequest,
+  productScope,
   setDraftPage,
   versionChanged,
   workbenchKeys,
@@ -26,6 +27,7 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
   const { wsId } = access;
   const client = useQueryClient();
   const [reply, setReply] = useState("");
+  const [choice, setChoice] = useState<{ id: string; revision?: number; project: string }>();
   const [draftRevision, setDraftRevision] = useState<number>();
   const refresh = async () => {
     await Promise.all([
@@ -46,9 +48,15 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
   });
   if (!access.data?.enabled || access.isError || wsId !== issue.workspace_id) return null;
   const card = query.data?.cards.find((c) => c.id === issue.id);
-  const project = query.data?.projects.find((p) => p.id === issue.project_id);
+  if (!card?.source) return null;
+  const current = query.data?.projects.find((p) => p.id === issue.project_id);
+  const starting = issue.status === "backlog" && !issue.assignee_id;
+  const chooseProduct = starting && (card.needs_product || current?.product);
+  const options = query.data?.projects.filter((p) => p.product && p.workflow_id && p.lead_type === "agent");
+  const selected = choice?.id === issue.id && choice.revision === issue.revision ? choice.project : "";
+  const project = (chooseProduct && options?.find((p) => p.id === selected)) || current;
   const lead = query.data?.agents.find((a) => a.id === project?.lead_id);
-  if (!card?.source || !lead || !project?.workflow_id || project.lead_type !== "agent") return null;
+  if (!chooseProduct && (!lead || !project?.workflow_id || project.lead_type !== "agent")) return null;
   if (card.availability !== "open") {
     return (
       <p className="my-3 text-label text-warning">
@@ -58,7 +66,6 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
       </p>
     );
   }
-  const starting = issue.status === "backlog" && !issue.assignee_id;
   const deciding = issue.status === "in_review" && !issue.assignee_id && !!card.question;
   const accepting = issue.status === "in_review" && card.mine;
   const handoff = starting || deciding || accepting;
@@ -68,13 +75,40 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
     card.status !== issue.status ||
     (reply && draftRevision !== issue.revision);
   const disabled = !!stale || versionChanged(card) || action.isPending || query.isError;
+  const scope = productScope(card);
   const draft = (
-    <DraftPage key={card.version} issue={issue} card={card} disabled={disabled} refresh={refresh} />
+    <>
+      {scope && (
+        <div className="my-3 space-y-1 text-label wrap-anywhere">
+          <p className="font-medium">
+            {scope.edition === "school"
+              ? t(($) => $.workbench.schoolEdition, { school: scope.school })
+              : t(($) => $.workbench.standardEdition)}
+          </p>
+          <p className="whitespace-pre-wrap text-muted-foreground">{scope.reason}</p>
+          {scope.file && (
+            <div className="flex flex-wrap gap-3">
+              <DesignLink file={scope.file} node={scope.page} label={t(($) => $.workbench.sourcePage)} />
+              <DesignLink file={scope.file} node={scope.frame} label={t(($) => $.workbench.sourceFrame)} />
+            </div>
+          )}
+        </div>
+      )}
+      {!chooseProduct && (!current?.product || scope?.file) && (
+        <DraftPage
+          key={card.version + card.product_scope}
+          issue={issue}
+          card={card}
+          disabled={disabled}
+          refresh={refresh}
+        />
+      )}
+    </>
   );
   if (!handoff) return draft;
   const answer = reply.trim();
   const submit = (status: "in_progress" | "done") => {
-    if (disabled || !issue.revision) return;
+    if (disabled || !issue.revision || !lead || !project?.workflow_id) return;
     const note = answer
       ? t(($) => $.workbench.ownerReply, { revision: issue.revision }) + "\n\n" + answer
       : undefined;
@@ -82,6 +116,7 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
       id: issue.id,
       revision: issue.revision,
       leadId: lead.id,
+      projectId: project.id !== issue.project_id ? project.id : undefined,
       status,
       note,
       description: note ? (issue.description ?? "").trimEnd() + "\n\n---\n\n" + note : undefined,
@@ -90,8 +125,27 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
   return (
     <section className="my-4 space-y-3 rounded-card border bg-muted/30 p-3">
       <div className="flex flex-wrap items-center gap-2 text-label font-medium">
-        {deciding ? card.question : accepting ? t(($) => $.workbench.acceptance) : lead.name}
-        {!lead.online && <span className="text-warning">{t(($) => $.workbench.disconnected)}</span>}
+        {chooseProduct ? (
+          <>
+            {card.space_name && <span className="text-muted-foreground">{card.space_name}</span>}
+            <select
+              aria-label={t(($) => $.workbench.chooseProduct)}
+              className="h-8 min-w-0 max-w-full rounded-input border border-input bg-background px-2 text-label focus-visible:outline-ring"
+              value={project?.product ? project.id : ""}
+              disabled={disabled}
+              onChange={(event) => setChoice({ id: issue.id, revision: issue.revision, project: event.target.value })}
+            >
+              <option value="" disabled>{t(($) => $.workbench.chooseProduct)}</option>
+              {options?.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+            {lead?.name}
+          </>
+        ) : deciding ? card.question : accepting ? t(($) => $.workbench.acceptance) : lead?.name}
+        {lead && !lead.online && <span className="text-warning">{t(($) => $.workbench.disconnected)}</span>}
       </div>
       {!starting && (
         <Textarea
@@ -130,15 +184,29 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
           <Button
             size="sm"
             variant={accepting ? "outline" : "default"}
-            disabled={disabled || (!starting && !answer)}
+            disabled={disabled || !lead || (!starting && !answer)}
             onClick={() => submit("in_progress")}
           >
-            {starting ? t(($) => $.workbench.begin) : t(($) => $.workbench.submitReply, { agent: lead.name })}
+            {starting ? t(($) => $.workbench.begin) : t(($) => $.workbench.submitReply, { agent: lead?.name ?? "" })}
           </Button>
         </div>
       )}
       {draft}
     </section>
+  );
+}
+
+function DesignLink({ file, node, label }: { file: string; node: string; label: string }) {
+  const page = encodeURIComponent(node.replace(":", "-"));
+  return (
+    <a
+      className="text-foreground underline underline-offset-2"
+      href={"https://www.figma.com/design/" + encodeURIComponent(file) + "/?node-id=" + page}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      {label}
+    </a>
   );
 }
 
@@ -170,7 +238,7 @@ function DraftPage({
   });
   const save = (target: string) => {
     if (disabled || update.isPending || !issue.revision) return;
-    update.mutate({ id: issue.id, revision: issue.revision, link: target });
+    update.mutate({ id: issue.id, revision: issue.revision, link: target, scope: card.product_scope });
   };
   return (
     <details className="my-3 text-label">
@@ -178,17 +246,12 @@ function DraftPage({
         {current ? t(($) => $.workbench.draftSet) : t(($) => $.workbench.draftPage)}
       </summary>
       <div className="mt-3 space-y-2">
-        <p className="text-muted-foreground">{t(($) => $.workbench.draftHint)}</p>
+        <p className="text-muted-foreground">
+          {card.product_scope ? t(($) => $.workbench.editionHint) : t(($) => $.workbench.draftHint)}
+        </p>
         {current && (
           <div className="flex flex-wrap items-center gap-2">
-            <a
-              className="text-foreground underline underline-offset-2"
-              href={`https://www.figma.com/design/${encodeURIComponent(file)}/?node-id=${encodeURIComponent(page.replace(":", "-"))}`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {t(($) => $.workbench.openDraft)}
-            </a>
+            <DesignLink file={file} node={page} label={t(($) => $.workbench.openDraft)} />
             <Button
               size="sm"
               variant="outline"

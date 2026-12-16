@@ -19,6 +19,7 @@ func init() {
 	f := cmd.Flags()
 	f.String("organization", "", "Stable source organization ID")
 	f.String("space", "", "Stable source project ID")
+	f.String("space-name", "", "Source project name from the directory")
 	f.String("item", "", "Stable external item ID (not its display number)")
 	f.Int64("updated", 0, "Source update time in Unix milliseconds")
 	f.String("project", "", "Destination private project UUID")
@@ -41,6 +42,7 @@ func runIssueIntake(cmd *cobra.Command, _ []string) error {
 	fields := cmd.Flags()
 	org, _ := fields.GetString("organization")
 	space, _ := fields.GetString("space")
+	spaceName, _ := fields.GetString("space-name")
 	item, _ := fields.GetString("item")
 	updated, _ := fields.GetInt64("updated")
 	project, _ := fields.GetString("project")
@@ -53,7 +55,7 @@ func runIssueIntake(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), cli.APITimeout())
 	defer cancel()
 	body := map[string]any{
-		"organization": org, "space": space, "item": item, "updated": updated,
+		"organization": org, "space": space, "space_name": spaceName, "item": item, "updated": updated,
 		"project_id": project, "title": title, "description": desc, "dispatch": dispatch,
 	}
 	var result map[string]any

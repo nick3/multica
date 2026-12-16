@@ -44,6 +44,28 @@ func TestDraftPlanIsDataAndRetriesAreStable(t *testing.T) {
 	}
 }
 
+func TestDraftFileAccessFollowsTheTask(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer mat_example" || r.URL.Path != "/api/workbench/design-file" {
+			w.WriteHeader(403)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"file": "approvedFile"})
+	}))
+	defer server.Close()
+	c := Client{ctx: t.Context(), scope: scope{Server: server.URL, Workspace: "ws", TaskFiles: true}}
+	t.Setenv("MULTICA_TOKEN", "mat_example")
+	t.Setenv("MULTICA_SERVER_URL", server.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws")
+	if c.canReadFile("otherFile") || !c.canReadFile("approvedFile") {
+		t.Fatal("file scope mismatch")
+	}
+	t.Setenv("MULTICA_TOKEN", "mat_other")
+	if c.canReadFile("approvedFile") {
+		t.Fatal("leaked grant across tasks")
+	}
+}
+
 func TestDraftScopeBeforeConnector(t *testing.T) {
 	c := Client{ctx: t.Context(), scope: scope{Codex: "missing", Files: []string{"exampleFile"}}}
 	if len(c.Tools()) != 3 {
@@ -64,25 +86,28 @@ func TestDraftScopeBeforeConnector(t *testing.T) {
 			w.WriteHeader(403)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(grant{File: "exampleFile", Page: "1:2", Issue: "00000000-0000-4000-8000-000000000123", Version: 4, Revision: 2})
+		_ = json.NewEncoder(w).Encode(grant{File: "exampleFile", Page: "1:2", SourcePage: "1:3", SourceFrame: "3:4", Issue: "00000000-0000-4000-8000-000000000123", Version: 4, Revision: 2})
 	}))
 	defer server.Close()
 	c.scope.Server, c.scope.Workspace, c.scope.Drafts = server.URL, "ws", true
 	t.Setenv("MULTICA_SERVER_URL", server.URL)
 	t.Setenv("MULTICA_WORKSPACE_ID", "ws")
 	t.Setenv("MULTICA_TOKEN", "member")
-	if _, err := c.destination("exampleFile"); err == nil {
+	if _, err := c.destination("exampleFile", "3:4"); err == nil {
 		t.Fatal("accepted member token")
 	}
 	t.Setenv("MULTICA_TOKEN", "mat_example")
-	if grant, err := c.destination("exampleFile"); err != nil || grant.Page != "1:2" {
+	if grant, err := c.destination("exampleFile", "3:4"); err != nil || grant.Page != "1:2" {
 		t.Fatalf("grant: %v", err)
 	}
-	if _, err := c.destination("differentFile"); err == nil {
+	if _, err := c.destination("differentFile", "3:4"); err == nil {
 		t.Fatal("accepted wrong file")
 	}
+	if _, err := c.destination("exampleFile", "4:1"); err == nil {
+		t.Fatal("accepted a different source frame in the same file")
+	}
 	t.Setenv("MULTICA_WORKSPACE_ID", "another")
-	if _, err := c.destination("exampleFile"); err == nil {
+	if _, err := c.destination("exampleFile", "3:4"); err == nil {
 		t.Fatal("accepted different workspace")
 	}
 }

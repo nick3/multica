@@ -13,6 +13,50 @@ import (
 	"github.com/multica-ai/multica/server/internal/yunxiao"
 )
 
+func TestInboxSuggestionsSeparateProductsAtOneSchool(t *testing.T) {
+	plan := intakePlan{Organization: "org", Inbox: "unresolved", Products: map[string][]string{"one": {"rubric"}, "two": {"exercise"}}, Known: map[string]int64{}, Tracked: map[string]trackedAssignment{"org/blocked": {Space: "failed", Project: "one"}}}
+	snapshot := &yunxiao.Snapshot{Spaces: map[string]string{"school": "Exercise School", "failed": "Other"}, Items: map[string][]yunxiao.Brief{"school": {
+		{Item: "a", Updated: 1, Title: "New rubric"}, {Item: "b", Updated: 1, Title: "Question", Context: "Exercise details"}, {Item: "c", Updated: 1, Title: "Unclear"}, {Item: "d", Updated: 1, Title: "Rubric and exercise"},
+	}}, Failed: []string{"Other"}}
+	scope := yunxiao.Scope{AllProjects: true, Organization: "org"}
+	calls := make(chan map[string]any, 10)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/workbench/candidates" {
+			var candidates []map[string]any
+			if json.NewDecoder(r.Body).Decode(&candidates) != nil || len(candidates) != 4 || candidates[0]["source"] != "school/a" {
+				w.WriteHeader(400)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]int{"count": len(candidates)})
+			return
+		}
+		var req map[string]any
+		if json.NewDecoder(r.Body).Decode(&req) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		calls <- req
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "ok"})
+	}))
+	defer server.Close()
+	api := cli.NewAPIClient(server.URL, "ws", "test")
+	_, model, err := reconcileAssignments(t.Context(), api, plan, scope, snapshot)
+	if err != nil || model || len(calls) != 4 {
+		t.Fatal("bad scan", err)
+	}
+	for _, want := range []string{"one", "two", "unresolved", "unresolved"} {
+		req := <-calls
+		if req["project_id"] != want || req["dispatch"] != false || req["space_name"] != "Exercise School" {
+			t.Fatal("unexpected inbox suggestion")
+		}
+	}
+	plan.Dispatch = true
+	report, model, err := reconcileAssignments(t.Context(), api, plan, scope, snapshot)
+	if err != nil || !model || len(calls) != 0 || strings.Count(report, "school/") != 4 || strings.Contains(report, "Exercise details") {
+		t.Fatal("director did not receive the exact new candidates")
+	}
+}
+
 func TestWorkbenchRequiresBoundConnection(t *testing.T) {
 	dir := t.TempDir()
 	executable, scopePath := filepath.Join(dir, "multica"), filepath.Join(dir, "read.json")
@@ -65,7 +109,7 @@ func TestWorkbenchIntakeReconciliation(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": "ok"})
 		}))
 		api := cli.NewAPIClient(server.URL, "ws", "test")
-		report, model, err := reconcileAssignments(t.Context(), api, plan, scope, snapshot)
+		report, model, err := reconcileAssignments(t.Context(), api, plan, scope, &yunxiao.Snapshot{Spaces: scope.Spaces, Items: snapshot})
 		server.Close()
 		if err != nil || model != enabled || strings.Contains(report, "alpha/fresh") != enabled {
 			t.Fatalf("dispatch mismatch %v %v", model, err)
@@ -91,7 +135,7 @@ func TestWorkbenchIntakeReconciliation(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }))
 	defer server.Close()
-	_, model, err := reconcileAssignments(t.Context(), cli.NewAPIClient(server.URL, "ws", "test"), plan, scope, snapshot)
+	_, model, err := reconcileAssignments(t.Context(), cli.NewAPIClient(server.URL, "ws", "test"), plan, scope, &yunxiao.Snapshot{Spaces: scope.Spaces, Items: snapshot})
 	if err == nil || model {
 		t.Fatal("partial import should fail before agent launch")
 	}
