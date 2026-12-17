@@ -8,11 +8,16 @@ import { parse, stringify } from "yaml";
 import { checkAssets } from "./fork-release.mjs";
 import { channels } from "./promote-release.mjs";
 
-test("branch builds are read-only and stable publishing follows tag verification", () => {
+test("only main publishes branch images and stable releases require tag verification", () => {
   const load = (name) => parse(readFileSync(new URL("../.github/workflows/" + name + ".yml", import.meta.url), "utf8"));
   const build = load("fork-build");
   assert.deepEqual(build.on.push.branches, ["**"]);
   assert.equal(build.permissions.contents, "read");
+  assert.equal(build.jobs.ghcr.needs, "images");
+  assert.equal(build.jobs.ghcr.if, "github.repository == 'nick3/multica' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted");
+  assert.deepEqual(build.jobs.ghcr.permissions, { packages: "write" });
+  assert.equal(build.jobs["verify-ghcr"].needs, "ghcr");
+  assert.deepEqual(build.jobs["verify-ghcr"].permissions, { packages: "read" });
   assert.match(build.jobs.publish.if, /inputs.stable/);
   assert.equal(load("release").jobs.fork.needs, "verify");
   const config = parse(readFileSync(new URL("../apps/desktop/electron-builder.yml", import.meta.url), "utf8"));

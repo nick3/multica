@@ -87,6 +87,8 @@ jobs:
     uses: ./.github/workflows/fork-build.yml
     permissions:
       contents: write
+      # Permission ceiling for the reusable workflow. Only its main push job writes packages.
+      packages: write
     with:
       stable: ${{ needs.verify.outputs.is_stable == 'true' }}
     secrets: inherit

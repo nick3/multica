@@ -136,6 +136,84 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  ghcr:
+    if: github.repository == 'nick3/multica' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
+    needs: images
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      # Only consume archives produced by this run. Never check out code in
+      # the job that can write packages.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fork-images-linux-*
+          path: bundles
+      - name: Publish multi-platform images for this main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          tag="sha-${GITHUB_SHA:0:12}"
+          for arch in amd64 arm64; do
+            docker load -i "bundles/fork-images-linux-$arch/images.tar.gz"
+            for service in backend web collab; do
+              source="multica-$service:$GITHUB_SHA"
+              repo="ghcr.io/$GITHUB_REPOSITORY_OWNER/multica-$service"
+              test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$source")" = "linux/$arch"
+              docker image inspect -f '{{.Id}}' "$source" > "$service-$arch.id"
+              docker tag "$source" "$repo:$tag-$arch"
+              docker push "$repo:$tag-$arch"
+              docker image rm "$source" "$repo:$tag-$arch"
+            done
+          done
+          for service in backend web collab; do
+            repo="ghcr.io/$GITHUB_REPOSITORY_OWNER/multica-$service"
+            docker buildx imagetools create -t "$repo:$tag" "$repo:$tag-amd64" "$repo:$tag-arm64"
+            docker buildx imagetools inspect --raw "$repo:$tag" > index.json
+            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]' index.json
+            digest=$(docker buildx imagetools inspect "$repo:$tag" | awk '$1 == "Digest:" { print $2 }')
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            echo "$repo:$tag $digest $(cat "$service-amd64.id") $(cat "$service-arm64.id")" | tee -a images.txt
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: registry-manifest
+          path: images.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  verify-ghcr:
+    needs: ghcr
+    runs-on: ubuntu-latest
+    permissions:
+      packages: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: registry-manifest
+      - name: Pull both platforms on a clean runner and verify image IDs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          test "$(wc -l < images.txt)" -eq 3
+          while read -r ref digest amd64 arm64; do
+            repo="${ref%:*}"
+            test "$(docker buildx imagetools inspect "$ref" | awk '$1 == "Digest:" { print $2 }')" = "$digest"
+            docker buildx imagetools inspect --raw "$repo@$digest" > index.json
+            for arch in amd64 arm64; do
+              child=$(jq -er --arg a "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest' index.json)
+              docker pull --platform "linux/$arch" "$repo@$child"
+              test "$(docker image inspect -f '{{.Id}}' "$repo@$child")" = "${!arch}"
+            done
+            echo "$ref@$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+          done < images.txt
+
   publish:
     if: inputs.stable && github.ref_type == 'tag' && github.repository == 'nick3/multica'
     needs: [cli, desktop]
