@@ -92,6 +92,7 @@ import type {
   SnoozedInboxIssue,
   IssueSubscriber,
   IssueUnread,
+  AgentQuestionAnswerItem,
   Comment,
   CommentTriggerPreview,
   IssueTriggerPreview,
@@ -342,7 +343,7 @@ import type {
 } from "../feedback/types";
 import { type Logger, noopLogger } from "../logger";
 import { createRequestId, createSafeId } from "../utils";
-import { getCurrentSlug } from "../platform/workspace-storage";
+import { getCurrentSlug, getCurrentWsId } from "../platform/workspace-storage";
 import { parseWithFallback } from "./schema";
 import { getApiRequestObserver } from "./request-observer";
 import { ApiError, errorCode } from "./errors";
@@ -601,7 +602,9 @@ import {
   ListQuickActionsResponseSchema,
   EMPTY_QUICK_ACTION,
   EMPTY_LIST_QUICK_ACTIONS_RESPONSE,
+  AnswerCommentQuestionResponseSchema,
   CommentSchema,
+  EMPTY_ANSWER_COMMENT_QUESTION_RESPONSE,
   EMPTY_COMMENT,
   EMPTY_ISSUE_PROPERTY,
   EMPTY_LIST_PROPERTIES_RESPONSE,
@@ -1307,7 +1310,13 @@ export class ApiClient {
     const token = this.getToken();
     if (token) headers["Authorization"] = `Bearer ${token}`;
     const slug = getCurrentSlug();
-    if (slug) headers["X-Workspace-Slug"] = slug;
+    if (slug) {
+      headers["X-Workspace-Slug"] = slug;
+      // The server counts a request against a workspace's rate limit by this
+      // id; the slug still decides which workspace the request acts on.
+      const wsId = getCurrentWsId();
+      if (wsId) headers["X-Workspace-ID"] = wsId;
+    }
     const csrf = this.readCsrfValue();
     if (csrf) headers[CSRF_HEADER] = csrf;
     const id = this.options.identity;
@@ -1389,12 +1398,23 @@ export class ApiClient {
     // Rebuilt per attempt rather than captured once: authHeaders() reads the
     // CSRF cookie at call time, and the retry below exists precisely because
     // that cookie may have just been replaced.
-    const buildHeaders = (): Record<string, string> => ({
-      "X-Request-ID": rid,
-      ...this.authHeaders(),
-      ...(init?.extraHeaders ?? {}),
-      ...((init?.headers as Record<string, string>) ?? {}),
-    });
+    const buildHeaders = (): Record<string, string> => {
+      const callHeaders: Record<string, string> = {
+        ...(init?.extraHeaders ?? {}),
+        ...((init?.headers as Record<string, string>) ?? {}),
+      };
+      const headers: Record<string, string> = {
+        "X-Request-ID": rid,
+        ...this.authHeaders(),
+        ...callHeaders,
+      };
+      // A per-call slug names another workspace: drop the ambient id rather
+      // than send one that contradicts it.
+      if ("X-Workspace-Slug" in callHeaders && !("X-Workspace-ID" in callHeaders)) {
+        delete headers["X-Workspace-ID"];
+      }
+      return headers;
+    };
 
     // Captured before the request so a late 401 can be matched against the
     // credential it actually used, not whatever is current when it lands.
@@ -2343,6 +2363,24 @@ export class ApiClient {
     );
     return parseWithFallback(raw, TimelineEntriesSchema, EMPTY_TIMELINE_ENTRIES, {
       endpoint: "GET /api/issues/:id/timeline",
+    });
+  }
+
+  /**
+   * Answer an agent question card (MUL-7067). The server records the first
+   * valid answer and posts it as the member's reply under the question; a
+   * question that was already answered rejects with 409.
+   */
+  async answerCommentQuestion(
+    commentId: string,
+    answers: AgentQuestionAnswerItem[],
+  ): Promise<{ question: Comment; answer: Comment; agent_started: boolean }> {
+    const raw = await this.fetch<unknown>(`/api/comments/${commentId}/question-answer`, {
+      method: "POST",
+      body: JSON.stringify({ answers }),
+    });
+    return parseWithFallback(raw, AnswerCommentQuestionResponseSchema, EMPTY_ANSWER_COMMENT_QUESTION_RESPONSE, {
+      endpoint: "POST /api/comments/:id/question-answer",
     });
   }
 
@@ -5161,7 +5199,8 @@ export class ApiClient {
     });
   }
 
-  // Fetches the raw bytes of a text-previewable attachment.
+  // Fetches the text of a text-previewable attachment. The server converts
+  // UTF-16 files with a byte order mark to UTF-8 and sends other bytes as is.
   //
   // The endpoint sidesteps CloudFront CORS (not configured on the CDN) and
   // bypasses Content-Disposition: attachment for the `text/*` family, both

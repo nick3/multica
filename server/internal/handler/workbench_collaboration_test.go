@@ -132,8 +132,16 @@ func TestWorkbenchCollaboration(t *testing.T) {
 	relay := map[string]any{"content": "[@Other](mention://agent/" + director + ")"}
 	req := request(initial, "/api/issues/"+root+"/comments", relay)
 	testutil.Call(t, h.CreateComment, withURLParam(req, "id", root)).Want(409)
+	// A question can carry a mention in its own text even without a comment body.
+	question := exportQuestionBody("")["question"].(map[string]any)
+	question["text"] = relay["content"]
+	questionBody := map[string]any{"question": question}
+	req = request(owner, "/api/issues/"+root+"/comments", questionBody)
+	testutil.Call(t, h.CreateComment, withURLParam(req, "id", root)).Want(http.StatusForbidden)
+	req = request(initial, "/api/issues/"+root+"/comments", questionBody)
+	testutil.Call(t, h.CreateComment, withURLParam(req, "id", root)).Want(http.StatusConflict)
 	if pendingTaskCountForAgentIssue(t, root, director) != 0 {
-		t.Fatal("ordinary agent mention bypassed the current discussion turn")
+		t.Fatal("agent mention bypassed the current discussion turn")
 	}
 	move(initial, summary, 409)
 	finish(initial)

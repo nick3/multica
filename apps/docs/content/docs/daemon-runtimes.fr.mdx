@@ -153,9 +153,9 @@ Dès qu'un agent a une configuration MCP (même vide), Multica génère une conf
 | OpenClaw | `mcp.servers` dans `$CLAWDBOT_CONFIG_PATH`, ou dans `$OPENCLAW_STATE_DIR/openclaw.json` (par défaut `~/.openclaw/openclaw.json`) |
 | CodeArts | `mcp` dans `~/.codeartsdoer/codearts_cli.json` ou `codearts_cli.jsonc` |
 
-CodeBuddy, Kimi CLI, OpenCode et Pi chargent eux-mêmes leur configuration de niveau utilisateur au démarrage et la combinent avec ce que Multica envoie ; le daemon ne fusionne donc pas à l'avance pour eux, sinon le même serveur démarrerait deux fois. En cas de nom en double, CodeBuddy garde l'entrée de Multica. Les autres outils absents du tableau ne reçoivent que la configuration de l'agent.
+Antigravity, CodeBuddy, Kimi CLI, OpenCode et Pi chargent eux-mêmes leur configuration de niveau utilisateur au démarrage et la combinent avec ce que Multica envoie ; le daemon ne fusionne donc pas à l'avance pour eux, sinon le même serveur démarrerait deux fois. En cas de nom en double, CodeBuddy garde l'entrée de Multica. Antigravity garde la sienne : un serveur défini dans `~/.gemini/config/mcp_config.json`, ou dans `.agents/mcp_config.json` à la racine du répertoire de travail de l'exécution, remplacerait le serveur Multica du même nom ; l'exécution échoue donc avant le démarrage d'Antigravity, en indiquant le serveur et le fichier en cause. Renommez l'un des deux pour corriger le problème. Les autres outils absents du tableau ne reçoivent que la configuration de l'agent.
 
-La fusion a lieu sur la machine du runtime : les commandes, URL, en-têtes et variables d'environnement des serveurs locaux ne sont jamais envoyés. La liste « Hérité du runtime » de l'onglet **MCP** de l'agent n'affiche que le nom, le transport, la source et l'état activé de chaque serveur ; un serveur masqué par un serveur de l'agent du même nom porte la mention « Remplacé par Multica ». Si un fichier de configuration local ne peut pas être analysé, le daemon consigne un avertissement et l'exécution n'utilise que la configuration de l'agent.
+La fusion a lieu sur la machine du runtime : les commandes, URL, en-têtes et variables d'environnement des serveurs locaux ne sont jamais envoyés. La liste « Hérité du runtime » de l'onglet **MCP** de l'agent n'affiche que le nom, le transport, la source et l'état activé de chaque serveur ; un serveur masqué par un serveur de l'agent du même nom porte la mention « Remplacé par Multica » (pour Antigravity, « Conflit de nom »). Si un fichier de configuration local ne peut pas être analysé, le daemon consigne un avertissement et l'exécution n'utilise que la configuration de l'agent.
 
 ### Connexions MCP de Cursor [#cursor-mcp-login]
 
@@ -243,6 +243,20 @@ Multica actualise les skills et la configuration dérivée à chaque exécution.
 Dans les exécutions Codex gérées par le daemon, la mémoire native de Codex est désactivée par défaut, pour que les souvenirs de cette machine ou d'une exécution précédente ne passent pas dans un autre espace de travail. Le réglage est écrit uniquement dans le `CODEX_HOME/config.toml` propre à l'exécution (`features.memories`, `memories.generate_memories` et `memories.use_memories` à `false`) ; votre `~/.codex/config.toml` n'est pas modifié. Pour garder la mémoire native, définissez `MULTICA_CODEX_MEMORY=1` dans l'environnement du daemon.
 
 Les sous-agents natifs de Codex sont eux aussi désactivés par défaut : Multica considère l'exécution terminée quand le fil parent se termine, et les résultats des sous-agents encore actifs sont perdus. Si vous acceptez ce risque, définissez `MULTICA_CODEX_MULTI_AGENT=1`.
+
+### Hooks utilisateur de Codex [#codex-hooks]
+
+Dans Desktop, ouvrez **Paramètres → Daemon → Hériter des hooks utilisateur de Codex** et redémarrez le daemon au repos. Seul le profil Desktop actuel change. Dans un terminal, ajoutez `--profile <nom>` à la commande ci-dessous pour un profil nommé.
+
+Exécutez `multica config set codex_inherit_user_hooks true` puis redémarrez le daemon. Toutes ses tâches Codex héritent des hooks utilisateur. Sur un runtime partagé, les tâches lancées par d’autres membres peuvent aussi déclencher vos commandes locales. Désactivé par défaut. Pour désactiver, définissez `false` dans le profil et redémarrez. `MULTICA_CODEX_INHERIT_USER_HOOKS=0` / `1` est prioritaire sur le profil.
+
+Multica copie le fichier `hooks.json` de l’utilisateur du daemon (32 MiB maximum) dans le `CODEX_HOME` isolé de la tâche. Codex vérifie les autorisations existantes pour ce fichier et les hooks intégrés à `config.toml`. Multica ne copie pas le dossier `hooks/` et ne réécrit pas les commandes. Utilisez un chemin absolu ou une commande du `PATH` du daemon. `$CODEX_HOME/hooks/` désigne le dossier de la tâche. Consultez le journal du daemon pour les échecs signalés par Codex.
+
+Au démarrage ou à la reprise d’un fil dans un nouveau processus, Multica vérifie le fil avec `hooks/list`. Consultez le journal du daemon en cas de hooks absents ou de vérification impossible, et ouvrez `/hooks` sous le compte du daemon. La transcription signale les validations requises, les échecs d’exécution et le retour aux paramètres par défaut sans révéler les commandes, les sorties ou les chemins locaux. Le déclenchement dépend de l’événement. Chaque tâche affiche une seule fois le même avis d’échec. Le démon journalise chaque échec de hook utilisateur signalé.
+
+Un fil réutilisé conserve le résultat d’une vérification réussie. En cas d’échec ou de validation nécessaire, Multica vérifie à nouveau lors de la tâche suivante. L’héritage des hooks conserve la politique de reprise existante. Une nouvelle tentative de requête ou de tâche peut exécuter plusieurs fois le même hook. Rendez idempotents les hooks qui écrivent dans des systèmes externes.
+
+Si la copie ou le transfert de confiance échoue, Multica vérifie le nettoyage et la configuration par défaut avant de poursuivre cette tâche. Consultez les conseils dans la transcription. La tâche suivante réessaie l’héritage. Sans environnement propre, la tâche échoue. Les blocages de Codex restent en vigueur. Ne comptez pas sur les hooks hérités pour des contrôles obligatoires.
 
 ## Partage des runtimes [#runtimes-privés-et-publics]
 
@@ -360,7 +374,7 @@ multica runtime profile unset-path <profile-id>
 
 Modifier un profil n’affecte que les exécutions prises en charge par la suite.
 
-- **Retirer une seule machine.** Vous ne pouvez pas supprimer directement une instance de runtime tant que son profil personnalisé existe. Arrêtez le daemon de la machine retirée pour éviter qu’il ne réenregistre l’instance. Une instance hors ligne peut être nettoyée automatiquement après 7 jours si aucun agent actif ni aucune tâche inachevée n’y est associé. Si un ancien profil conserve une instance sur la machine de la personne qui l’a créé, modifiez le profil et sélectionnez la machine qui doit la conserver.
+- **Retirer une seule machine.** Arrêtez le daemon de la machine retirée. Dès que l’instance est hors ligne, sans agent utilisateur actif ni exécution inachevée, un propriétaire ou administrateur de l’espace de travail peut exécuter `multica runtime delete <runtime-id>` pour supprimer cette instance immédiatement ; `--cascade` n’est pas disponible pour elle. Le profil et ses autres instances restent disponibles. Les conversations Agent Builder inachevées sur cette instance sont conservées, et les personnes qui les ont créées choisissent un autre runtime avant de continuer. Si le daemon redémarre, il peut enregistrer de nouveau l’instance. Une instance hors ligne peut être nettoyée automatiquement après 7 jours si aucun agent actif ni aucune exécution inachevée n’y est associé. Si un ancien profil conserve une instance sur la machine de la personne qui l’a créé, cette instance ne peut pas être retirée ainsi : modifiez le profil et sélectionnez la machine qui doit la conserver.
 - **Retirer le profil.** La suppression du profil retire ses runtimes de toutes les machines où ils sont enregistrés. Déplacez d’abord les agents actifs vers des runtimes hors de ce profil, ou archivez ceux que vous retirez. Si vous ne pouvez pas gérer un agent qui bloque la suppression, demandez à son propriétaire de le déplacer ou de l’archiver.
 
 ## Runtime distant Qoder Cloud Agents
