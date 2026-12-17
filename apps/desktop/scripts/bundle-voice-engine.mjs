@@ -89,14 +89,16 @@ async function installedPackageDir(version) {
 async function fetchedPackageDir(version) {
   const scratch = await mkdtemp(join(tmpdir(), "voice-engine-"));
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  const tarball = execFileSync(npm, ["pack", `${pkg}@${version}`, "--silent", "--pack-destination", scratch], {
+  const tarball = execFileSync(npm, ["pack", `${pkg}@${version}`, "--silent"], {
+    cwd: scratch,
     encoding: "utf8",
     shell: process.platform === "win32",
   })
     .trim()
     .split("\n")
     .pop();
-  execFileSync("tar", ["-xzf", join(scratch, tarball), "-C", scratch]);
+  // Git Bash tar treats a Windows drive prefix as a remote archive host.
+  execFileSync("tar", ["-xzf", tarball], { cwd: scratch });
   return join(scratch, "package");
 }
 
