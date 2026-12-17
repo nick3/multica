@@ -1,5 +1,15 @@
 {
   "workbench": {
+    "yxTitle": "Conta de entrada do Yunxiao",
+    "yxToken": "Token de acesso pessoal",
+    "yxHint": "Permita a leitura de usuários, projetos e tarefas. A próxima verificação lerá as tarefas da conta dedicada confirmada.",
+    "yxTest": "Verificar token",
+    "yxUse": "Usar esta conta",
+    "yxRemove": "Remover token e pausar",
+    "yxRestore": "Restaurar Codex Apps",
+    "yxSaved": "Conexão salva",
+    "yxFailed": "Confira o token, as permissões e o servidor. Aguarde a conclusão da verificação.",
+    "yxKey": "Configure MULTICA_YUNXIAO_SECRET_KEY no servidor.",
     "managerHome": "Espaço do gerente",
     "managerHomeFor": "Espaço do gerente de produto de {{product}}",
     "productSuggestion": "Sugestão do gerente de produto",

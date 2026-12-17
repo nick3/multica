@@ -19,6 +19,7 @@ import (
 // The board uses the same workspace, issues and run history as the rest of
 // Multica. Import rights belong to one run-only automation and its owner.
 type PersonalWorkbench struct {
+	yunxiao      *yunxiaoStore
 	workspace    pgtype.UUID
 	owner        pgtype.UUID
 	origin       string
@@ -117,6 +118,9 @@ func NewPersonalWorkbench(origin string) *PersonalWorkbench {
 		cfg.organization, cfg.products = intake.Organization, products
 	}
 	cfg.pilot, cfg.director = intake.Pilot, intake.Director
+	if cfg.organization != "" {
+		cfg.yunxiao = cfg.newYunxiaoStore()
+	}
 	cfg.routes, cfg.inbox = intake.Routes, intake.Inbox
 	return cfg
 }

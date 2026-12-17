@@ -63,6 +63,7 @@ services:
       - "127.0.0.1:${BACKEND_PORT:-${API_PORT:-${SERVER_PORT:-${PORT:-8080}}}}:8080"
     volumes:
       - backend_uploads:/app/data/uploads
+      - workbench_connections:/app/data/connections
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-multica}:${POSTGRES_PASSWORD:-multica}@postgres:5432/${POSTGRES_DB:-multica}?sslmode=disable
       DATABASE_MAX_CONNS: ${DATABASE_MAX_CONNS:-}
@@ -266,6 +267,12 @@ services:
       # default. Live issue descriptions are off until
       # FF_ISSUE_DESCRIPTION_LIVE=true; the other two are kill switches for
       # features that are on by default.
+      FF_PERSONAL_WORKBENCH:
+      MULTICA_WORKBENCH_OWNER:
+      MULTICA_WORKBENCH_WORKSPACE:
+      MULTICA_WORKBENCH_INTAKE:
+      MULTICA_YUNXIAO_DIR: /app/data/connections
+      MULTICA_YUNXIAO_SECRET_KEY:
       FF_ISSUE_DESCRIPTION_LIVE:
       FF_LOCAL_SEARCH_INDEX:
       FF_DASHBOARD_HISTORY_365D:
@@ -319,3 +326,4 @@ services:
 volumes:
   pgdata:
   backend_uploads:
+  workbench_connections:

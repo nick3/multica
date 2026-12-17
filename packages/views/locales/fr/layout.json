@@ -1,5 +1,15 @@
 {
   "workbench": {
+    "yxTitle": "Compte de réception Yunxiao",
+    "yxToken": "Jeton personnel Yunxiao",
+    "yxHint": "Autorisez la lecture des utilisateurs, projets et tâches. Le prochain contrôle lira les tâches du compte dédié confirmé.",
+    "yxTest": "Vérifier le jeton",
+    "yxUse": "Utiliser ce compte",
+    "yxRemove": "Retirer le jeton et suspendre",
+    "yxRestore": "Rétablir Codex Apps",
+    "yxSaved": "Connexion enregistrée",
+    "yxFailed": "Vérifiez le jeton, les droits et le serveur. Attendez la fin du contrôle.",
+    "yxKey": "Définissez MULTICA_YUNXIAO_SECRET_KEY sur le serveur.",
     "managerHome": "Espace du responsable",
     "managerHomeFor": "Espace du responsable produit pour {{product}}",
     "productSuggestion": "Suggestion du responsable produit",

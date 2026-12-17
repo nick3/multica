@@ -108,13 +108,22 @@ func (h *Handler) WorkbenchIntakePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "check access to all product inboxes")
 		return
 	}
+	binding, err := cfg.yunxiao.load()
+	if err != nil {
+		writeError(w, 409, "check the Yunxiao connection")
+		return
+	}
+	if binding.Mode == "paused" {
+		writeJSON(w, 200, map[string]any{"autopilot_id": cfg.pilot, "yunxiao_paused": true, "known": map[string]any{}, "tracked": map[string]any{}})
+		return
+	}
 	var known, tracked json.RawMessage
 	tx, err := h.TxStarter.Begin(ctx)
 	if err == nil {
 		err = tx.QueryRow(ctx, `SELECT coalesce(jsonb_object_agg(i.metadata->>'workbench.source',
             greatest(i.metadata->'workbench.version',i.metadata->'workbench.observed')),'{}'),
             coalesce(jsonb_object_agg(i.metadata->>'workbench.source',jsonb_build_object(
-                'space',i.metadata->>'workbench.space','project_id',i.project_id,
+                'account',coalesce(i.metadata->>'workbench.account',''),'space',i.metadata->>'workbench.space','project_id',i.project_id,
                 'availability',coalesce(i.metadata->>'workbench.availability','open'),
                 'finished',i.status IN ('done','cancelled'))),'{}')
             FROM issue i JOIN project p ON p.id=i.project_id AND p.workspace_id=i.workspace_id
@@ -126,6 +135,6 @@ func (h *Handler) WorkbenchIntakePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read intake versions")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"autopilot_id": cfg.pilot, "auto_dispatch": h.dispatchEnabled(r), "routes": routes, "known": known, "tracked": tracked,
+	writeJSON(w, http.StatusOK, map[string]any{"yunxiao_account": binding.User.ID, "autopilot_id": cfg.pilot, "auto_dispatch": h.dispatchEnabled(r), "routes": routes, "known": known, "tracked": tracked,
 		"organization": cfg.organization, "products": products, "inbox": cfg.inbox})
 }

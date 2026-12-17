@@ -1,5 +1,15 @@
 {
   "workbench": {
+    "yxTitle": "Yunxiao intake account",
+    "yxToken": "Yunxiao personal access token",
+    "yxHint": "Allow read access to users, projects and work items. Verify the dedicated account before enabling it. The next scan reads work assigned to that account.",
+    "yxTest": "Verify token",
+    "yxUse": "Use this account",
+    "yxRemove": "Remove token and pause reads",
+    "yxRestore": "Restore Codex Apps connection",
+    "yxSaved": "Yunxiao connection saved",
+    "yxFailed": "Check the token, permissions and server settings. Wait for any active scan to finish.",
+    "yxKey": "Set MULTICA_YUNXIAO_SECRET_KEY on the server.",
     "managerHome": "Manager workspace",
     "managerHomeFor": "Product manager workspace for {{product}}",
     "productSuggestion": "Product manager suggestion",

@@ -1,5 +1,15 @@
 {
   "workbench": {
+    "yxTitle": "雲效接收帳號",
+    "yxToken": "雲效個人存取權杖",
+    "yxHint": "請使用專用帳號的權杖，僅需使用者、專案和工作項目的讀取權限。確認後，下次巡檢將讀取指派給該帳號的工作項目。",
+    "yxTest": "驗證權杖",
+    "yxUse": "啟用此帳號",
+    "yxRemove": "移除權杖並暫停讀取",
+    "yxRestore": "恢復 Codex Apps 連線",
+    "yxSaved": "雲效連線設定已儲存",
+    "yxFailed": "請檢查權杖、讀取權限及伺服器設定。巡檢期間請稍後再試。",
+    "yxKey": "請在伺服器設定 MULTICA_YUNXIAO_SECRET_KEY。",
     "managerHome": "經理工作空間",
     "managerHomeFor": "{{product}}產品經理工作空間",
     "productSuggestion": "產品經理建議",

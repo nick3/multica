@@ -1,10 +1,15 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"slices"
+	"strings"
 
+	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/yunxiao"
 	"github.com/spf13/cobra"
 )
@@ -21,8 +26,10 @@ func init() {
 			client := &yunxiao.Client{Scope: scope, Context: cmd.Context()}
 			defer client.Close()
 			call := client.Call
-			if scope.TaskProject != "" {
-				call = withActiveTask(call)
+			if scope.TaskProject != "" || scope.AllProjects {
+				call = withActiveTask(func(name string, raw json.RawMessage) (any, error) {
+					return readYunxiaoTask(cmd.Context(), client, name, raw)
+				})
 			}
 			return serveWorkbenchMCP(os.Stdin, os.Stdout, "multica-yunxiao", assignmentTools(scope), call)
 		},
@@ -30,6 +37,33 @@ func init() {
 	cmd.Flags().String("scope", "", "Private JSON file with the account, organization and read scope")
 	_ = cmd.MarkFlagRequired("scope")
 	mcpCmd.AddCommand(cmd)
+}
+
+func readYunxiaoTask(ctx context.Context, c *yunxiao.Client, name string, raw json.RawMessage) (any, error) {
+	scope := c.Scope
+	token, server, ws := os.Getenv("MULTICA_TOKEN"), os.Getenv("MULTICA_SERVER_URL"), os.Getenv("MULTICA_WORKSPACE_ID")
+	if !strings.HasPrefix(token, cli.TaskTokenPrefix) || server == "" || ws == "" || scope.Workspace != "" && ws != scope.Workspace || scope.Server != "" && server != scope.Server {
+		return nil, errors.New("use the active workbench task")
+	}
+	if scope.TaskProject != "" && name != yunxiao.DetailTool || name == yunxiao.RelatedTool && !scope.ReadRelated {
+		return nil, errors.New("tool outside read scope")
+	}
+	api := cli.NewAPIClient(server, ws, token)
+	var reply struct {
+		Local  bool
+		Result json.RawMessage
+	}
+	body := map[string]any{"organization": scope.Organization, "name": name, "args": raw, "project": scope.TaskProject}
+	if err := api.PostJSON(ctx, "/api/workbench/yunxiao/read", body, &reply); err != nil {
+		return nil, err
+	}
+	if reply.Local && scope.Codex != "" {
+		return c.Call(name, raw)
+	}
+	if len(reply.Result) == 0 {
+		return nil, errors.New("check the workbench service account")
+	}
+	return reply.Result, nil
 }
 
 func assignmentTools(scope yunxiao.Scope) []map[string]any {

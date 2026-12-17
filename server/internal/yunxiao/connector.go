@@ -32,7 +32,11 @@ func LoadScope(path string) (Scope, error) {
 	if err != nil {
 		return scope, err
 	}
-	if json.Unmarshal(data, &scope) != nil || !filepath.IsAbs(scope.Codex) || scope.Account == "" || !itemID.MatchString(scope.Organization) {
+	if json.Unmarshal(data, &scope) != nil || !itemID.MatchString(scope.Organization) {
+		return scope, errors.New("invalid Yunxiao organization")
+	}
+	serverOnly := scope.Codex == "" && scope.Account == "" && (scope.TaskProject != "" || scope.AllProjects)
+	if !serverOnly && (!filepath.IsAbs(scope.Codex) || scope.Account == "") {
 		return scope, errors.New("configure the Codex executable, organization and account")
 	}
 	switch {

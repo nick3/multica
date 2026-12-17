@@ -165,3 +165,38 @@ func TestWorkbenchMCPRefreshesDesignRun(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkbenchYunxiaoReadViaTask(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var input struct{ Name, Project, Organization string }
+		if r.Header.Get("Authorization") != "Bearer mat_example" || r.URL.Path != "/api/workbench/yunxiao/read" || r.Header.Get("X-Workspace-ID") != "workspace" || json.NewDecoder(r.Body).Decode(&input) != nil || input.Name != "yunxiao_read_assignment" || input.Organization != "org" || input.Project != "product" {
+			t.Error("incorrect task binding")
+		}
+		if calls > 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, `{"result":{"code":"EX-1"}}`)
+	}))
+	defer server.Close()
+	t.Setenv("MULTICA_SERVER_URL", server.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "workspace")
+	t.Setenv("MULTICA_TOKEN", "mat_example")
+	c := &yunxiao.Client{Scope: yunxiao.Scope{Organization: "org", Workspace: "workspace", Server: server.URL, TaskProject: "product"}}
+	read := func(name string) (any, error) {
+		return readYunxiaoTask(t.Context(), c, name, json.RawMessage(`{"space":"s","item":"i"}`))
+	}
+	if _, err := read(yunxiao.ListTool); err == nil {
+		t.Fatal("project enumeration allowed")
+	}
+	data, err := read(yunxiao.DetailTool)
+	raw, _ := json.Marshal(data)
+	if err != nil || string(raw) != `{"code":"EX-1"}` {
+		t.Fatal("unexpected result", err)
+	}
+	if _, err = read(yunxiao.DetailTool); err == nil || calls != 2 {
+		t.Fatal("service failure should not fall back")
+	}
+}

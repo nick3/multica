@@ -166,3 +166,23 @@ func TestWorkbenchIntakeReconciliation(t *testing.T) {
 		t.Fatal("partial import should fail before agent launch")
 	}
 }
+
+func TestWorkbenchChangedAccountKeepsPreviousInbox(t *testing.T) {
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]any
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in["item"] != "moved" || in["availability"] != "open" || in["dispatch"] != false {
+			t.Error("unexpected update on account switch")
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "existing"})
+	}))
+	defer apiServer.Close()
+	api := cli.NewAPIClient(apiServer.URL, "ws", "task")
+	plan := intakePlan{Account: "service", Known: map[string]int64{"org/personal": 1, "org/moved": 1}, Tracked: map[string]trackedAssignment{
+		"org/personal": {Space: "one", Project: "p"}, "org/moved": {Space: "one", Project: "p", Availability: "open"},
+	}}
+	snap := &yunxiao.Snapshot{Spaces: map[string]string{"one": "Product"}, Items: map[string][]yunxiao.Brief{"one": {{Item: "moved", Updated: 1}}}}
+	report, model, err := reconcileAssignments(t.Context(), api, plan, yunxiao.Scope{Organization: "org", AllProjects: true}, snap)
+	if err != nil || model || !strings.Contains(report, "来源更新 1 项") || strings.Contains(report, "未出现在") {
+		t.Fatal("wrong reconciliation", report, err)
+	}
+}

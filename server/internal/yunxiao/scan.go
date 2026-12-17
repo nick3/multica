@@ -140,7 +140,7 @@ func (c *Client) Scan(ctx context.Context) (*Snapshot, error) {
 		group.Go(func() {
 			client := c
 			if n != 0 {
-				client = &Client{Scope: c.Scope, Context: ctx}
+				client = &Client{Scope: c.Scope, Context: ctx, direct: c.direct}
 				defer client.Close()
 			}
 			for i := n; i < len(ids) && ctx.Err() == nil; i += workers {

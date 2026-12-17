@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,7 @@ type intakeRoute struct {
 }
 
 type trackedAssignment struct {
+	Account      string `json:"account"`
 	Finished     bool   `json:"finished"`
 	Space        string `json:"space"`
 	Project      string `json:"project_id"`
@@ -29,6 +31,8 @@ type trackedAssignment struct {
 }
 
 type intakePlan struct {
+	Paused       bool                         `json:"yunxiao_paused"`
+	Account      string                       `json:"yunxiao_account"`
 	Organization string                       `json:"organization"`
 	Inbox        string                       `json:"inbox"`
 	Products     map[string][]string          `json:"products"`
@@ -92,6 +96,9 @@ func (d *Daemon) scanWorkbench(ctx context.Context, task Task) (string, bool, er
 	if plan.Pilot != task.AutopilotID || plan.Known == nil || plan.Tracked == nil {
 		return "", false, errors.New("unexpected intake automation")
 	}
+	if plan.Paused {
+		return "Yunxiao intake is paused by the owner.", false, nil
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return "", false, err
@@ -107,6 +114,23 @@ func (d *Daemon) scanWorkbench(ctx context.Context, task Task) (string, bool, er
 		if plan.Routes[scope.Organization+"/"+space].Project == "" {
 			return "", false, errors.New("check project visibility and intake routes")
 		}
+	}
+	if plan.Account != "" {
+		if !scope.AllProjects {
+			return "", false, errors.New("use the product intake scope")
+		}
+		var snapshot yunxiao.Snapshot
+		api.HTTPClient.Timeout = 5 * time.Minute
+		if err := api.GetJSON(ctx, "/api/workbench/yunxiao/scan?account="+url.QueryEscape(plan.Account), &snapshot); err != nil {
+			return "", false, err
+		}
+		if len(snapshot.Items) == 0 || len(snapshot.Spaces) == 0 {
+			return "", false, errors.New("incomplete assignment scan")
+		}
+		return reconcileAssignments(ctx, api, plan, scope, &snapshot)
+	}
+	if scope.Codex == "" {
+		return "", false, errors.New("configure the service account in the workbench")
 	}
 	reader := yunxiao.Client{Scope: scope, Context: ctx}
 	defer reader.Close()
@@ -163,7 +187,7 @@ func reconcileAssignments(ctx context.Context, api *cli.APIClient, plan intakePl
 			if item.Closed {
 				availability = "closed"
 			}
-			if item.Closed && !known || last > item.Updated || last == item.Updated && (!active || availability == prior.Availability) {
+			if item.Closed && !known || last > item.Updated || last == item.Updated && (!active || availability == prior.Availability && prior.Account == plan.Account) {
 				continue
 			}
 			if !known && plan.Dispatch && (scope.AllProjects || route.Dispatch) {
@@ -219,7 +243,7 @@ func reconcileAssignments(ctx context.Context, api *cli.APIClient, plan intakePl
 	missing := 0
 	for key, prior := range unseen {
 		item, matches := strings.CutPrefix(key, scope.Organization+"/")
-		if _, scanned := all[prior.Space]; !matches || !scanned || prior.Finished {
+		if _, scanned := all[prior.Space]; !matches || !scanned || prior.Finished || prior.Account != plan.Account {
 			continue
 		}
 		missing++

@@ -1,5 +1,15 @@
 {
   "workbench": {
+    "yxTitle": "Yunxiao 수신 계정",
+    "yxToken": "개인 액세스 토큰",
+    "yxHint": "사용자, 프로젝트 및 작업 항목 읽기를 허용하세요. 다음 검사부터 확인한 전용 계정에 할당된 작업을 읽습니다.",
+    "yxTest": "토큰 확인",
+    "yxUse": "이 계정 사용",
+    "yxRemove": "토큰 삭제 및 읽기 중지",
+    "yxRestore": "Codex Apps 연결 복원",
+    "yxSaved": "연결 저장됨",
+    "yxFailed": "토큰, 권한 및 서버 설정을 확인하고 검사 후 다시 시도하세요.",
+    "yxKey": "서버에서 MULTICA_YUNXIAO_SECRET_KEY를 설정하세요.",
     "managerHome": "담당자 워크스페이스",
     "managerHomeFor": "{{product}} 제품 관리자의 워크스페이스",
     "productSuggestion": "제품 관리자 제안",

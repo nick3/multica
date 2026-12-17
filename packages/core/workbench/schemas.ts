@@ -180,3 +180,11 @@ export type WorkbenchBoard = z.infer<typeof boardSchema>;
 export function parseWorkbench<T>(raw: unknown, schema: z.ZodType<T>, endpoint: string) {
   return parseWithFallback<T | null>(raw, schema, null, { endpoint });
 }
+
+export const yunxiaoUserSchema = z.object({ id: z.string().min(1), name: text });
+export const yunxiaoSchema = z.object({
+  mode: z.enum(["codex", "token", "paused", "error"]).catch("error"),
+  available: z.boolean().catch(false),
+  organization: z.string().min(1),
+  user: yunxiaoUserSchema.nullish().catch(null),
+});

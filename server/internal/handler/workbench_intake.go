@@ -36,6 +36,7 @@ func isWorkbenchSourceKey(key string) bool {
 var sourcePart = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 type workbenchSource struct {
+	Account      string
 	Space        string
 	Name         string
 	Key          string
@@ -49,6 +50,9 @@ func (s workbenchSource) metadata() map[string]json.RawMessage {
 	meta := map[string]json.RawMessage{
 		sourceKey: key, sourceSpace: space,
 		sourceVersion: json.RawMessage(strconv.FormatInt(s.Updated, 10))}
+	if s.Account != "" {
+		meta["workbench.account"], _ = json.Marshal(s.Account)
+	}
 	if s.Name != "" {
 		meta[sourceName], _ = json.Marshal(s.Name)
 	}
@@ -161,6 +165,20 @@ func (h *Handler) WorkbenchIntake(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	source := workbenchSource{Space: in.Space, Name: strings.TrimSpace(in.Name), Key: in.Organization + "/" + in.Item, Updated: in.Updated, Availability: in.Availability}
+	if task != nil && cfg.yunxiao != nil {
+		b, err := cfg.yunxiao.load()
+		var run struct {
+			Account string `json:"workbench_yunxiao_account"`
+		}
+		if len(task.Context) > 0 {
+			_ = json.Unmarshal(task.Context, &run)
+		}
+		if err != nil || b.Mode == "paused" || run.Account != b.User.ID {
+			writeError(w, 409, "refresh the intake account")
+			return
+		}
+		source.Account = b.User.ID
+	}
 	if h.existingWorkbenchIssue(w, r, projectID, source) {
 		return
 	}
@@ -191,6 +209,7 @@ func (h *Handler) WorkbenchIntake(w http.ResponseWriter, r *http.Request) {
 }
 
 type sourceState struct {
+	Account      string `json:"workbench.account"`
 	Space        string `json:"workbench.space"`
 	Key          string `json:"workbench.source"`
 	Version      int64  `json:"workbench.version"`
@@ -231,7 +250,7 @@ func (h *Handler) existingWorkbenchIssue(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusConflict, "the owner must confirm the existing source binding")
 		return true
 	}
-	if state.Key == "" || source.Updated > max(state.Version, state.Observed) || (source.Availability != "" && state.Availability != source.Availability) {
+	if state.Key == "" || state.Account != source.Account || source.Updated > max(state.Version, state.Observed) || (source.Availability != "" && state.Availability != source.Availability) {
 		issue, err = h.changeSourceVersion(r, issue, source, false)
 		if err != nil {
 			writeError(w, http.StatusConflict, "source changed; retry intake")
@@ -274,6 +293,13 @@ func (h *Handler) changeSourceVersion(r *http.Request, issue db.Issue, source wo
 		latest := max(state.Observed, state.Version)
 		if !ack && version < latest {
 			return row, nil
+		}
+		if !ack && state.Account != source.Account && source.Availability != "missing" {
+			account, _ := json.Marshal(source.Account)
+			if _, err := q.SetIssueMetadataKey(ctx, db.SetIssueMetadataKeyParams{ID: row.ID, WorkspaceID: row.WorkspaceID, Key: "workbench.account", Value: account}); err != nil {
+				return row, err
+			}
+			changed = true
 		}
 		if !ack && source.Availability != "" && source.Availability != state.Availability {
 			value, _ := json.Marshal(source.Availability)

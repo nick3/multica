@@ -33,6 +33,7 @@ type Client struct {
 	Context    context.Context
 	Scope      Scope
 	connection reader
+	direct     *directReader
 }
 
 func (c *Client) Close() {
@@ -43,6 +44,9 @@ func (c *Client) Close() {
 }
 
 func (c *Client) verifyAccount() error {
+	if c.direct != nil {
+		c.connection = c.direct
+	}
 	if c.connection == nil {
 		ctx := c.Context
 		if ctx == nil {
@@ -222,16 +226,18 @@ func (c *Client) allowedAssignment(in arguments) bool {
 	return err == nil && source.Project == c.Scope.TaskProject && source.Organization == c.Scope.Organization && source.Space == in.Space && source.Item == in.Item
 }
 
+type searchBatch struct {
+	Items      []assignment
+	Pagination struct{ Page, Total, TotalPages int }
+}
+
 func (c *Client) list(in arguments) (Page, error) {
 	const pageSize = 50
 	params := map[string]any{"organizationId": c.Scope.Organization, "spaceId": in.Space, "assignedTo": "self", "category": strings.Join(categories, ","), "page": in.Page, "perPage": pageSize}
 	if in.Since != "" {
 		params["updatedAfter"] = in.Since
 	}
-	var batch struct {
-		Items      []assignment
-		Pagination struct{ Page, Total, TotalPages int }
-	}
+	var batch searchBatch
 	if err := c.connection.read("search_workitems", params, &batch); err != nil {
 		return Page{}, err
 	}

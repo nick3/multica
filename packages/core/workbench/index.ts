@@ -3,6 +3,8 @@ import type { z } from "zod";
 import { api } from "../api";
 import {
   accessSchema,
+  yunxiaoUserSchema,
+  yunxiaoSchema,
   ackSchema,
   boardSchema,
   collaborationSchema,
@@ -131,4 +133,27 @@ export async function handoffRequest(input: {
     return "checkDispatch";
   }
   return "handedOff";
+}
+
+export const yunxiaoOptions = (wsId: string, userId: string) =>
+  readOptions(wsId, userId, "yunxiao", yunxiaoSchema);
+
+export type YunxiaoUser = z.infer<typeof yunxiaoUserSchema>;
+export type YunxiaoAction = "probe" | "token" | "paused" | "codex";
+
+export async function configureYunxiao(action: YunxiaoAction, token?: string, account?: string) {
+  const raw = await api.request("/api/workbench/yunxiao", {
+    method: "POST",
+    headers: { "X-Workbench-Request": "1" },
+    body: JSON.stringify({ action, token, account }),
+  });
+  if (action === "probe") {
+    const user = parseWorkbench(raw, yunxiaoUserSchema, "yunxiao");
+    if (!user) throw new Error("Invalid account");
+    return user;
+  }
+  if (!parseWorkbench(raw, ackSchema, "yunxiao")?.acknowledged) {
+    throw new Error("Unconfirmed account change");
+  }
+  return null;
 }
