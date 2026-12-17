@@ -1,0 +1,92 @@
+name: Publish verified server images
+on:
+  push:
+    branches: [ops/ghcr-3a248c7]
+    paths: [.github/workflows/publish-verified-images.yml]
+permissions:
+  actions: read
+  contents: read
+  packages: write
+env:
+  SOURCE: 3a248c7346dd2f87f322c6a05b159fff9ac60342
+  BUILD_RUN: '49991884574'
+  ARTIFACT: '17087628660'
+  SHA256: 5f07e90d42685fb2a250d47c1e2ef78a590fb4f8ec55ab51453526abeba0c4f7
+  REGISTRY: ghcr.io/nick3
+jobs:
+  publish:
+    if: github.repository == 'nick3/multica'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify the successful build and its exact archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/$BUILD_RUN" | jq -e '.head_sha==env.SOURCE and .conclusion=="success"'
+          gh api "$api/artifacts/$ARTIFACT" | jq -e '.name=="fork-images-linux-amd64" and (.workflow_run.id|tostring)==env.BUILD_RUN and .workflow_run.head_sha==env.SOURCE'
+          gh api "$api/artifacts/$ARTIFACT/zip" > bundle.zip
+          echo "$SHA256  bundle.zip" | sha256sum -c -
+          unzip -p bundle.zip images.tar.gz | docker load
+      - name: Push immutable build tags and record digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          for service in backend web collab; do
+            name="multica-$service"
+            repo="$REGISTRY/$name"
+            ref="$repo:sha-${SOURCE:0:12}"
+            test "$(docker inspect --format '{{.Os}}/{{.Architecture}}' "$name:$SOURCE")" = linux/amd64
+            docker tag "$name:$SOURCE" "$ref"
+            docker push "$ref" | tee push.log
+            digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}).*/\1/p' push.log | tail -1)
+            test -n "$digest"
+            echo "$service $digest $(docker inspect --format '{{.Id}}' "$ref")" | tee -a images.txt
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: registry-manifest
+          path: images.txt
+          retention-days: 7
+  pull:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: registry-manifest
+      - name: Pull each image by digest from GHCR on a clean runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          refs=()
+          while read -r service digest original; do
+            repo="$REGISTRY/multica-$service"
+            ref="$repo:sha-${SOURCE:0:12}"
+            docker pull "$repo@$digest"
+            test "$(docker inspect --format '{{.Id}}' "$repo@$digest")" = "$original"
+            docker tag "$repo@$digest" "$ref"
+            refs+=("$ref")
+          done < images.txt
+          test "${#refs[@]}" -eq 3
+          docker save "${refs[@]}" | gzip -1 > ghcr-amd64.tar.gz
+          sha256sum ghcr-amd64.tar.gz > sha256sums
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghcr-linux-amd64
+          path: |
+            ghcr-amd64.tar.gz
+            images.txt
+            sha256sums
+          compression-level: 0
+          retention-days: 1
