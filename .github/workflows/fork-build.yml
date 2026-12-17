@@ -1,0 +1,164 @@
+name: Fork builds
+
+on:
+  push:
+    branches: ['**']
+    # Version tags enter via release.yml after verification.
+    tags: ['**', '!v*.*.*', 'v*-dirty*']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      stable:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    if: github.repository == 'nick3/multica' && !github.event.deleted
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Package six CLI and daemon builds
+        env:
+          STABLE: ${{ inputs.stable }}
+        run: bash scripts/fork-cli.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fork-cli
+          path: dist/cli/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  desktop:
+    if: github.repository == 'nick3/multica' && !github.event.deleted
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, target: mac}
+          - {os: windows-latest, target: win}
+          - {os: ubuntu-latest, target: linux}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: matrix.target == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build both architectures
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          CSC_LINK: ${{ inputs.stable && matrix.target == 'mac' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ inputs.stable && matrix.target == 'mac' && secrets.CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ inputs.stable && matrix.target == 'mac' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.stable && matrix.target == 'mac' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ inputs.stable && matrix.target == 'mac' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          if [[ -n "$CSC_LINK" ]]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY=true
+            : "${APPLE_ID:?}" "${APPLE_APP_SPECIFIC_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
+          else
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+          fi
+          node scripts/package.mjs "--$TARGET" --x64 --arm64 --publish never
+          mkdir -p installers
+          for arch in x64 arm64; do
+            out="dist/$TARGET-$arch"
+            if [[ "$TARGET" == mac && -n "${CSC_LINK:-}" ]]; then
+              app=$(find "$out" -maxdepth 2 -name 'Multica.app' -print -quit)
+              spctl --assess --type execute --verbose "$app"
+              xcrun stapler validate "$app"
+            fi
+            find "$out" -maxdepth 1 -type f \( -name 'multica-desktop-*' -o -name 'latest*.yml' \) -exec cp {} installers/ \;
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fork-desktop-${{ matrix.target }}
+          path: apps/desktop/installers/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  # Tagged releases already publish multi-platform images through release.yml.
+  images:
+    if: github.repository == 'nick3/multica' && github.ref_type == 'branch' && !github.event.deleted
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-latest, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Export self-hosting images
+        run: |
+          for service in backend web collab; do
+            file=Dockerfile
+            if [[ "$service" != backend ]]; then file="Dockerfile.$service"; fi
+            docker buildx build -f "$file" -t "multica-$service:$GITHUB_SHA" \
+              --build-arg VERSION="$GITHUB_SHA" --build-arg COMMIT="$GITHUB_SHA" \
+              --build-arg NEXT_PUBLIC_APP_VERSION="$GITHUB_SHA" --load .
+          done
+          docker save multica-{backend,web,collab}:"$GITHUB_SHA" | gzip -1 > images.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fork-images-linux-${{ matrix.arch }}
+          path: images.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    if: inputs.stable && github.ref_type == 'tag' && github.repository == 'nick3/multica'
+    needs: [cli, desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: fork-stable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile --ignore-scripts --filter multica
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fork-*
+          merge-multiple: true
+          path: assets
+      - name: Check installers and publish a complete release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIGNED_MAC: ${{ secrets.CSC_LINK != '' }}
+        run: node scripts/fork-release.mjs

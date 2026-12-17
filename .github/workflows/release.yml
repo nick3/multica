@@ -80,6 +80,16 @@ jobs:
         if: ${{ vars.ALLOW_VULN_BYPASS_FOR_TAG == github.ref_name }}
         run: echo "::warning::govulncheck was explicitly skipped for ${GITHUB_REF_NAME}; see .github/RELEASING.md"
 
+  fork:
+    if: github.repository == 'nick3/multica'
+    needs: verify
+    uses: ./.github/workflows/fork-build.yml
+    permissions:
+      contents: write
+    with:
+      stable: ${{ needs.verify.outputs.is_stable == 'true' }}
+    secrets: inherit
+
   release:
     needs: verify
     # Only run on the canonical upstream repo. Forks don't have the

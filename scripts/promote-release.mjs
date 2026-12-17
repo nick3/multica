@@ -28,7 +28,7 @@ export function isNewer(tag, latestTag) {
   return false;
 }
 
-export async function validateRelease(tag, release, assets, readMetadata) {
+export async function validateRelease(tag, release, assets, readMetadata, requiredChannels = channels) {
   stableVersion(tag);
   if (release.tag_name !== tag || release.draft || release.prerelease) {
     throw new Error("Promotion requires the matching published stable release");
@@ -38,7 +38,7 @@ export async function validateRelease(tag, release, assets, readMetadata) {
     asset.state === "uploaded" && Number.isSafeInteger(asset.size) && asset.size > 0,
   ).map((asset) => [asset.name, asset]));
   const problems = [];
-  for (const [name, platform, arch, extension] of channels) {
+  for (const [name, platform, arch, extension] of requiredChannels) {
     const asset = uploaded.get(name);
     if (!asset) { problems.push(`Missing ${name}`); continue; }
     // Authentication/transport failures are workflow errors, not incomplete
