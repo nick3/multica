@@ -595,6 +595,33 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	setPage(fig+"2-2", rev, 409)
 	setPage(fig+"2-3", rev, 409)
 	setPage(fig+"2-4", rev, 409)
+	samePage := func(link string, want int) {
+		req := workbenchRequest(t, "/api/workbench/draft", map[string]any{"id": root, "revision": readRevision(), "scope": scope, "link": link, "same_page": true})
+		testutil.Call(t, h.SetWorkbenchDraft, req).Want(want)
+	}
+	samePage(fig+"2-1", 409)
+	samePage(fig+"3-4", 409)
+	finish(firstDesign)
+	samePage(fig+"2-2", 200)
+	samePage(fig+"2-2", 200)
+	firstDesign = start(child, ux, design)
+	reqSame := workbenchRequest(t, "/api/workbench/draft", nil)
+	reqSame.Method = "GET"
+	reqSame.Header.Set("X-Actor-Source", "task_token")
+	reqSame.Header.Set("X-Agent-ID", ux)
+	reqSame.Header.Set("X-Task-ID", firstDesign)
+	var same struct {
+		Same             bool   `json:"same_page"`
+		Frame            string `json:"source_frame"`
+		Page, Identifier string
+	}
+	testutil.Call(t, h.WorkbenchDraft, reqSame).Want(200).JSON(&same)
+	if !same.Same || same.Page != "2:2" || same.Frame != "3:4" || same.Identifier == "" {
+		t.Fatal("same-page grant lost the original frame")
+	}
+	setPage("", readRevision(), 200)
+	checkDraft(firstDesign, ux, 403)
+	rev = readRevision()
 	setPage("https://www.figma.com/design/exampleFile/Draft?node-id=1-2&t=discard", rev, 200)
 	setPage("", rev, 409)
 	checkDraft(firstDesign, ux, 200)
@@ -602,7 +629,7 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	checkDraft(firstDesign, pm, 403)
 	setPage("", readRevision(), 200)
 	checkDraft(firstDesign, ux, 403)
-	setPage("https://www.figma.com/design/exampleFile/Draft?node-id=1-2", readRevision(), 200)
+	samePage(fig+"2-2", 200)
 	move(child, ux, firstDesign, review)
 	checkDraft(firstDesign, ux, 403)
 	firstReview := start(child, pm, review)

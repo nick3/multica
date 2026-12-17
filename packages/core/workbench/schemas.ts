@@ -28,6 +28,7 @@ const card = z.object({
   question_id: text,
   question: text,
   run_status: text,
+  waiting_draft: yes,
   source: text,
   source_hash: text,
   space_name: text,

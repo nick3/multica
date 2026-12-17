@@ -72,10 +72,10 @@ function Card({
   const { root, current, children, person, reason, project } = row;
   const scope = productScope(root);
   const child = current.id !== root.id;
-  const toRoot = root.collaboration && row.lane === "doing";
+  const toRoot = current.waiting_draft || (root.collaboration && row.lane === "doing");
   const target = paths.issueDetail(issueRouteRef(toRoot ? root : current));
   const href =
-    reason === "question" && current.question_id ? target + "#comment-" + current.question_id : target;
+    !toRoot && reason === "question" && current.question_id ? target + "#comment-" + current.question_id : target;
   const question = current.question.replace(/\[.*?\]\(mention:\/\/member\/[\w-]+\)/g, "").trim();
   const progress = children.filter((c) => c.category === "done").length;
   const { tone } = laneStyles[row.lane];
@@ -136,7 +136,7 @@ function Card({
       </div>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
         <span className={cn("font-medium", tone)}>
-          {showReason ? t(($) => $.workbench[reason]) : label(current.status)}
+          {current.waiting_draft ? t(($) => $.workbench.waitingDraft) : showReason ? t(($) => $.workbench[reason]) : label(current.status)}
         </span>
         {showReason && label(current.status) !== t(($) => $.workbench[reason]) && (
           <span>{label(current.status)}</span>

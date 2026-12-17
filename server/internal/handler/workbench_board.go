@@ -26,7 +26,7 @@ WITH projects AS MATERIALIZED (
 ), visible AS MATERIALIZED (
     SELECT i.id, i.number, i.title, i.status, i.priority, i.project_id, i.parent_issue_id,
            i.assignee_type, i.assignee_id, i.revision, i.last_activity_at, i.updated_at,
-           i.metadata->>'workbench.product' AS product_parent,
+           i.metadata->>'workbench.product' AS product_parent, i.metadata->>'workbench.draft' AS draft,
            CASE WHEN pg_input_is_valid(i.metadata->>'workbench.collaboration','jsonb')
                 THEN (i.metadata->>'workbench.collaboration')::jsonb END AS discussion,
            i.metadata->>'workbench.space_name' AS space_name, i.metadata->>'workbench.scope' AS product_scope,
@@ -56,6 +56,10 @@ WITH projects AS MATERIALIZED (
            i.project_id, parent.id AS parent_id, i.assignee_type, i.assignee_id,
            COALESCE(i.assignee_type='member' AND i.assignee_id=$2,false) AS mine,
            i.revision, i.source, i.version, i.observed, i.availability, q.status AS run_status,
+           COALESCE(parent.status='in_progress' AND i.assignee_type='agent' AND parent.assignee_type='agent'
+             AND i.assignee_id<>parent.assignee_id AND parent.project_id=i.project_id
+             AND i.product_scope=parent.product_scope AND i.product_scope<>''
+             AND s.category='started' AND parent.draft IS NULL, false) AS waiting_draft,
            i.space_name, i.product_scope, CASE WHEN parent.id::text=i.product_parent THEN i.product_parent END AS product_parent,
            CASE WHEN i.note->>'scope_fingerprint'=encode(sha256(convert_to(i.product_scope,'UTF8')),'hex')
                 AND i.note->>'project_id'=i.project_id::text AND i.note->'version'=i.version

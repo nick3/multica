@@ -35,12 +35,30 @@ type scope struct {
 	Workspace string   `json:"workspace"`
 }
 
+type freshCopy struct {
+	Task      string
+	Grant     grant
+	Key, Name string
+	Nodes     map[string]bool
+}
+
+// An operator can recover a lost create response with a private receipt
+// after comparing the page inventory, marker and cloned subtree. The model
+// cannot submit a receipt or select its location.
+type copyReceipt struct {
+	ID        string
+	Grant     grant
+	Name, Key string
+	Nodes     []string
+}
 type Client struct {
-	ctx       context.Context
-	scope     scope
-	apps      *codexapps.Session
-	sessionID string
-	taskID    string
+	receiptPath string
+	copies      map[string]freshCopy
+	ctx         context.Context
+	scope       scope
+	apps        *codexapps.Session
+	sessionID   string
+	taskID      string
 }
 
 func New(ctx context.Context, path string) (*Client, error) {
@@ -48,7 +66,7 @@ func New(ctx context.Context, path string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Client{ctx: ctx, sessionID: os.Getenv("MULTICA_FIGMA_SESSION_ID"), taskID: os.Getenv("MULTICA_TASK_ID")}
+	c := &Client{receiptPath: path + ".receipt", ctx: ctx, sessionID: os.Getenv("MULTICA_FIGMA_SESSION_ID"), taskID: os.Getenv("MULTICA_TASK_ID")}
 	if c.sessionID != "" && uuid.Validate(c.sessionID) != nil {
 		return nil, errors.New("expected an existing Figma session ID")
 	}
@@ -69,6 +87,7 @@ func (c *Client) connect(file string) error {
 	if taskID := os.Getenv("MULTICA_TASK_ID"); c.taskID != taskID {
 		c.Close()
 		c.taskID, c.sessionID = taskID, ""
+		c.copies = nil
 	}
 	if c.apps != nil {
 		return nil
@@ -92,6 +111,8 @@ func (c *Client) connect(file string) error {
 }
 
 type grant struct {
+	SamePage    bool   `json:"same_page"`
+	Identifier  string `json:"identifier"`
 	SourcePage  string `json:"source_page"`
 	SourceFrame string `json:"source_frame"`
 	File        string `json:"file"`
@@ -128,7 +149,7 @@ func (c *Client) destination(file, node string) (grant, error) {
 	if err := api.GetJSON(c.ctx, "/api/workbench/draft", &dest); err != nil || dest.File != file || !nodePattern.MatchString(dest.Page) || dest.Version <= 0 || dest.Revision <= 0 || uuid.Validate(dest.Issue) != nil {
 		return grant{}, errors.New("ask the owner to select a draft page on the latest parent request")
 	}
-	if dest.SourceFrame != "" && (dest.SourceFrame != node || !nodePattern.MatchString(dest.SourcePage) || dest.SourcePage == dest.Page) {
+	if dest.SamePage != (dest.Page == dest.SourcePage) || (dest.SamePage && dest.SourceFrame == "") || (dest.SourceFrame != "" && (dest.SourceFrame != node || !nodePattern.MatchString(dest.SourcePage))) {
 		return grant{}, errors.New("use the exact source frame for the approved edition")
 	}
 	return dest, nil
@@ -155,7 +176,25 @@ type input struct {
 }
 
 func draftCode(dest grant, in input) (string, error) {
-	if len(in.Edits) == 0 || len(in.Edits) > 100 || len(in.Name) > 160 || strings.TrimSpace(in.Name) == "" {
+	return planCode(dest, in, false, "")
+}
+
+func copyKey(dest grant, in input) string {
+	plan, _ := json.Marshal(in)
+	return fmt.Sprintf("%s-%d-%x", dest.Issue, dest.Version, sha256.Sum256(plan))
+}
+
+func planCode(dest grant, in input, createOnly bool, editKey string) (string, error) {
+	if createOnly && (!dest.SamePage || len(in.Edits) != 0 || editKey != "") {
+		return "", errors.New("new copies take no edits")
+	}
+	if editKey != "" && (!dest.SamePage || in.Node == dest.SourceFrame || in.File != dest.File) {
+		return "", errors.New("expected the new copy")
+	}
+	if dest.SamePage && editKey == "" && (dest.SourceFrame == "" || dest.SourceFrame != in.Node || dest.Page != dest.SourcePage || dest.File != in.File) {
+		return "", errors.New("expected the approved source on this page")
+	}
+	if (!createOnly && len(in.Edits) == 0) || len(in.Edits) > 100 || len(in.Name) > 160 || strings.TrimSpace(in.Name) == "" {
 		return "", errors.New("provide a short draft name and 1 to 100 changes")
 	}
 	for _, change := range in.Edits {
@@ -168,16 +207,59 @@ func draftCode(dest grant, in input) (string, error) {
 			}
 		}
 	}
-	plan, err := json.Marshal(in)
-	if err != nil {
-		return "", err
+	key := copyKey(dest, in)
+	if editKey != "" {
+		key = editKey
 	}
-	key := fmt.Sprintf("%s-%d-%x", dest.Issue, dest.Version, sha256.Sum256(plan))
-	opts, _ := json.Marshal(map[string]any{"page": dest.Page, "sourcePage": dest.SourcePage, "key": key, "plan": in})
+	if createOnly {
+		in.Edits = []edit{}
+	}
+	opts, _ := json.Marshal(map[string]any{"editingCopy": editKey != "", "page": dest.Page, "sourcePage": dest.SourcePage, "key": key, "plan": in, "samePage": dest.SamePage, "sourceFrame": dest.SourceFrame, "identifier": dest.Identifier})
 	// Two encodings keep even unusual text strictly data, outside object
 	// literal syntax. No fragment of the plan is interpreted as script.
 	literal, _ := json.Marshal(string(opts))
 	return compose + "\nreturn await createDraft(JSON.parse(" + string(literal) + "));", nil
+}
+
+// A layer ID is writable only when this same MCP process just received
+// it from a successful clone for this exact task. No recovery by frame name.
+func (c *Client) recoverCopy(id string) (freshCopy, bool) {
+	if c.receiptPath == "" {
+		return freshCopy{}, false
+	}
+	info, err := os.Lstat(c.receiptPath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1<<20 {
+		return freshCopy{}, false
+	}
+	data, err := os.ReadFile(c.receiptPath)
+	var r copyReceipt
+	if err != nil || json.Unmarshal(data, &r) != nil || id != r.ID || !r.Grant.SamePage || r.Grant.SourcePage != r.Grant.Page || r.Grant.SourceFrame == id || !nodePattern.MatchString(r.Grant.SourceFrame) || r.Key != copyKey(r.Grant, input{Node: r.Grant.SourceFrame, File: r.Grant.File, Name: r.Name}) {
+		return freshCopy{}, false
+	}
+	f := freshCopy{Task: os.Getenv("MULTICA_TASK_ID"), Grant: r.Grant, Key: r.Key, Name: r.Name, Nodes: map[string]bool{}}
+	for _, node := range r.Nodes {
+		if node == r.Grant.SourceFrame || !nodePattern.MatchString(node) {
+			return freshCopy{}, false
+		}
+		f.Nodes[node] = true
+	}
+	return f, f.Nodes[id]
+}
+
+func (c *Client) resolveCopy(in input) (freshCopy, error) {
+	f, ok := c.copies[in.Node]
+	if !ok {
+		f, ok = c.recoverCopy(in.Node)
+	}
+	if !ok || f.Task == "" || f.Task != os.Getenv("MULTICA_TASK_ID") || f.Grant.File != in.File || in.Node == f.Grant.SourceFrame || !f.Nodes[in.Node] {
+		return freshCopy{}, errors.New("use a new copy created in this task")
+	}
+	for _, e := range in.Edits {
+		if !f.Nodes[e.Node] || e.Into != "" && !f.Nodes[e.Into] {
+			return freshCopy{}, errors.New("edit only IDs returned by metadata for the new copy")
+		}
+	}
+	return f, nil
 }
 
 func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
@@ -198,7 +280,7 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 	case "figma_screenshot":
 		method = "get_screenshot"
 		args["maxDimension"] = 1920
-	case "figma_draft":
+	case "figma_draft", "figma_create_copy", "figma_edit_copy":
 		if !c.scope.Drafts {
 			return nil, errors.New("this connection is read-only")
 		}
@@ -206,9 +288,21 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 	default:
 		return nil, errors.New("unsupported design operation")
 	}
+	var dest grant
+	var copyInfo freshCopy
+	sourceNode := in.Node
+	if name == "figma_edit_copy" {
+		f, err := c.resolveCopy(in)
+		if err != nil {
+			return nil, err
+		}
+		copyInfo = f
+		sourceNode = f.Grant.SourceFrame
+		in.Name = f.Name
+	}
 	if method == "use_figma" {
 		// Fail before opening the connector if this is not an authorized run.
-		if _, err := c.destination(in.File, in.Node); err != nil {
+		if _, err := c.destination(in.File, sourceNode); err != nil {
 			return nil, err
 		}
 	}
@@ -216,11 +310,18 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if method == "use_figma" {
-		dest, err := c.destination(in.File, in.Node)
+		var err error
+		dest, err = c.destination(in.File, sourceNode)
 		if err != nil {
 			return nil, err
 		}
-		code, err := draftCode(dest, in)
+		if name == "figma_draft" && dest.SamePage {
+			return nil, errors.New("use figma_create_copy first, then figma_edit_copy with only new node IDs")
+		}
+		if name == "figma_edit_copy" && (dest.File != copyInfo.Grant.File || dest.SourcePage != copyInfo.Grant.SourcePage || dest.Issue != copyInfo.Grant.Issue || dest.Version != copyInfo.Grant.Version || dest.Page != copyInfo.Grant.Page || dest.SourceFrame != copyInfo.Grant.SourceFrame) {
+			return nil, errors.New("copy authorization changed")
+		}
+		code, err := planCode(dest, in, name == "figma_create_copy", copyInfo.Key)
 		if err != nil {
 			return nil, err
 		}
@@ -232,6 +333,12 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 	res, err := c.apps.Call("figma."+method, args)
 	if err != nil || res.IsError {
 		c.Close()
+		if res.IsError && len(res.Content) > 0 {
+			detail := strings.SplitN(res.Content[0].Text, "\n", 2)[0]
+			if strings.HasPrefix(detail, "Error: ") && len(detail) < 240 && !strings.Contains(detail, "://") {
+				return nil, fmt.Errorf("Figma operation unconfirmed; inspect the destination before retrying. %s", detail)
+			}
+		}
 		return nil, errors.New("Figma operation unconfirmed; inspect the destination before retrying")
 	}
 	var parts []string
@@ -243,5 +350,33 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 	if len(parts) == 0 {
 		return nil, errors.New("missing Figma response; inspect the destination before retrying")
 	}
-	return strings.Join(parts, "\n"), nil
+	rawResult := strings.Join(parts, "\n")
+	if name == "figma_create_copy" {
+		var result struct {
+			ID, Source, Page string
+			Reused           bool
+			Created          []string `json:"createdNodeIds"`
+		}
+		if json.Unmarshal([]byte(rawResult), &result) != nil || !nodePattern.MatchString(result.ID) {
+			return nil, errors.New("inspect the new frame before retrying")
+		}
+		if !result.Reused && result.Source == in.Node && result.Page == dest.Page && result.ID != in.Node && slices.Contains(result.Created, result.ID) {
+			if c.copies == nil {
+				c.copies = map[string]freshCopy{}
+			}
+			f := freshCopy{Task: c.taskID, Grant: dest, Key: copyKey(dest, in), Name: in.Name, Nodes: map[string]bool{}}
+			for _, n := range result.Created {
+				f.Nodes[n] = true
+			}
+			c.copies[result.ID] = f
+		}
+		return map[string]any{"id": result.ID, "page": result.Page, "reused": result.Reused, "editable": c.copies[result.ID].Task != ""}, nil
+	}
+	if name == "figma_edit_copy" {
+		if _, local := c.copies[in.Node]; !local && c.receiptPath != "" {
+			_ = os.Rename(c.receiptPath, c.receiptPath+".used")
+		}
+		delete(c.copies, in.Node)
+	}
+	return rawResult, nil
 }

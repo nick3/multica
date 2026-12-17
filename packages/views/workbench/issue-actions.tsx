@@ -267,12 +267,13 @@ function DraftPage({
     onError: () => toast.error(t(($) => $.workbench.draftError)),
     onSettled: refresh,
   });
-  const save = (target: string) => {
+  const scope = productScope(card);
+  const save = (target: string, samePage = false) => {
     if (disabled || update.isPending || !issue.revision) return;
-    update.mutate({ id: issue.id, revision: issue.revision, link: target, scope: card.product_scope });
+    update.mutate({ id: issue.id, revision: issue.revision, link: target, scope: card.product_scope, same_page: samePage });
   };
   return (
-    <details className="my-3 text-label">
+    <details className="my-3 text-label" open={Boolean(scope?.frame && !current)}>
       <summary className="w-fit cursor-pointer font-medium text-muted-foreground hover:text-foreground">
         {current ? t(($) => $.workbench.draftSet) : t(($) => $.workbench.draftPage)}
       </summary>
@@ -280,6 +281,12 @@ function DraftPage({
         <p className="text-muted-foreground">
           {card.product_scope ? t(($) => $.workbench.editionHint) : t(($) => $.workbench.draftHint)}
         </p>
+        {scope?.file && scope.page && scope.frame && (!current || page !== scope.page) && (
+          <Button type="button" variant="outline" size="sm" disabled={disabled || update.isPending}
+            onClick={() => save(`https://www.figma.com/design/${scope.file}/?node-id=${scope.page.replace(":", "-")}`, true)}>
+            {t(($) => $.workbench.samePageCopy)}
+          </Button>
+        )}
         {current && (
           <div className="flex flex-wrap items-center gap-2">
             <DesignLink file={file} node={page} label={t(($) => $.workbench.openDraft)} />

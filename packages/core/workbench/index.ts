@@ -82,7 +82,7 @@ export async function setDispatch(input: { pilot: string; enabled: boolean }) {
   if (result?.enabled !== input.enabled) throw new Error("Unconfirmed dispatch change");
 }
 
-export async function setDraftPage(input: { id: string; revision: number; link: string; scope?: string }) {
+export async function setDraftPage(input: { id: string; revision: number; link: string; scope?: string; same_page?: boolean }) {
   const raw = await api.request("/api/workbench/draft", {
     method: "POST",
     headers: { "X-Workbench-Request": "1" },
