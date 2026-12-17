@@ -71,7 +71,7 @@ func (c *Client) verifyAccount() error {
 type assignment struct {
 	ID, SerialNumber, Subject, CategoryID, LogicalStatus, StatusStageID, Description string
 	GmtModified                                                                      int64
-	Status                                                                           struct{ Name string }
+	Status                                                                           struct{ ID, Name string }
 	WorkitemType                                                                     struct{ Name string }
 	Space, AssignedTo                                                                struct{ ID string }
 }

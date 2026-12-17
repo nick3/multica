@@ -15,6 +15,7 @@ import (
 )
 
 type Scope struct {
+	Proposals    bool              `json:"proposals,omitempty"`
 	Codex        string            `json:"codex"`
 	Organization string            `json:"organization"`
 	Account      string            `json:"account"`

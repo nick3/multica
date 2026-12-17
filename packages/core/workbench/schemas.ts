@@ -193,3 +193,21 @@ export const ownerPasswordSchema = z.object({
   configured: z.boolean().catch(false),
   verified: z.boolean().catch(false),
 });
+
+const writebackDraft = z.object({
+  kind: z.enum(["delivery", "status", "description", "comment"]),
+  text: z.string(),
+  figma: text,
+  screenshot: text,
+});
+export const writebackSchema = z.object({
+  version: z.number().int().positive(),
+  rev: z.string().min(1),
+  start: text,
+  result: text,
+  last: text,
+  error: text,
+  proposal: writebackDraft.nullish(),
+  delivery: writebackDraft.nullish(),
+  images: z.array(z.object({ id: z.uuid(), name: z.string() })).nullish(),
+});

@@ -135,6 +135,7 @@ func (h *Handler) WorkbenchIntakePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read intake versions")
 		return
 	}
+	known = cfg.includeWriteVersions(known, binding.User.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"yunxiao_account": binding.User.ID, "autopilot_id": cfg.pilot, "auto_dispatch": h.dispatchEnabled(r), "routes": routes, "known": known, "tracked": tracked,
 		"organization": cfg.organization, "products": products, "inbox": cfg.inbox})
 }

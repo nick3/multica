@@ -4008,6 +4008,9 @@ func (h *Handler) createIssue(w http.ResponseWriter, r *http.Request, req Create
 	if req.PRAutoCompleteDisabled {
 		h.recordPRAutoCompleteActivity(r.Context(), issue, creatorType, actualCreatorID, true)
 	}
+	if source != nil {
+		h.yxTransition(r, "", issue)
+	}
 	writeJSON(w, http.StatusCreated, CreateIssueResponse{IssueResponse: resp, PRAutoCompleteDisabled: req.PRAutoCompleteDisabled})
 }
 
@@ -4817,6 +4820,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if handoff != nil {
 		updatedPayload["workflow_handoff"] = workflowHandoffPayload(issue, handoff, h.workflowHandoffBrief(r.Context(), issue, handoff), willRun)
 	}
+	h.yxTransition(r, prevIssue.Status, issue)
 	h.publish(protocol.EventIssueUpdated, workspaceID, actorType, actorID, updatedPayload)
 	if attachmentsChanged {
 		// The full owner snapshot must be admitted before an auxiliary event at
@@ -5759,6 +5763,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			if handoff != nil {
 				batchPayload["workflow_handoff"] = workflowHandoffPayload(issue, handoff, h.workflowHandoffBrief(r.Context(), issue, handoff), willRun)
 			}
+			h.yxTransition(r, prevIssue.Status, issue)
 			h.publish(protocol.EventIssueUpdated, workspaceID, actorType, actorID, batchPayload)
 
 			// Reassignment does not cancel existing tasks (#4963 / MUL-4113) —

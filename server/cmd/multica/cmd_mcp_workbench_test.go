@@ -200,3 +200,42 @@ func TestWorkbenchYunxiaoReadViaTask(t *testing.T) {
 		t.Fatal("service failure should not fall back")
 	}
 }
+
+func TestWorkbenchYunxiaoProposalCannotChooseRecipient(t *testing.T) {
+	requests := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer mat_test" {
+			t.Error("expected a task")
+		}
+		switch r.URL.Path {
+		case "/api/workbench/assignment":
+			fmt.Fprint(w, `{"project_id":"product","version":23}`)
+		case "/api/workbench/yunxiao/writeback":
+			var in struct {
+				Action, Issue string
+				Version       int
+				Draft         struct{ Kind string }
+			}
+			if json.NewDecoder(r.Body).Decode(&in) != nil || in.Action != "propose" || in.Issue != "" || in.Version != 23 || in.Draft.Kind != "comment" {
+				t.Error("unbound proposal")
+			}
+			requests++
+			fmt.Fprint(w, `{"acknowledged":true}`)
+		default:
+			t.Error("unexpected endpoint")
+		}
+	}))
+	defer s.Close()
+	t.Setenv("MULTICA_SERVER_URL", s.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws")
+	t.Setenv("MULTICA_TOKEN", "mat_test")
+	c := &yunxiao.Client{Scope: yunxiao.Scope{TaskProject: "product", Server: s.URL, Workspace: "ws"}}
+	body := json.RawMessage(`{"kind":"comment","text":"review"}`)
+	if _, err := readYunxiaoTask(t.Context(), c, proposalTool, body); err == nil {
+		t.Fatal("not enabled")
+	}
+	c.Scope.Proposals = true
+	if _, err := readYunxiaoTask(t.Context(), c, proposalTool, body); err != nil || requests != 1 {
+		t.Fatal("proposal", err)
+	}
+}

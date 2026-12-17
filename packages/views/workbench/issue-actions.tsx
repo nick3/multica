@@ -19,6 +19,7 @@ import { Textarea } from "@multica/ui/components/ui/textarea";
 import { useT } from "../i18n";
 import { useWorkbenchAccess } from "./access";
 import { useBoard } from "./navigation";
+import { YunxiaoWriteback } from "./yunxiao-writeback";
 import { ProductDiscussion } from "./product-discussion";
 
 export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
@@ -131,7 +132,10 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
       )}
     </>
   );
-  if (!handoff || (card.collaboration && card.collaboration_version !== card.version)) return draft;
+  const writeback = card.source && !card.product_parent && !versionChanged(card) && (
+    <YunxiaoWriteback issue={issue} user={access.userId} />
+  );
+  if (!handoff || (card.collaboration && card.collaboration_version !== card.version)) return <>{writeback}{draft}</>;
   const answer = reply.trim();
   const submit = (status: "in_progress" | "done") => {
     if (disabled || !issue.revision || !lead || !project?.workflow_id) return;
@@ -217,6 +221,7 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
           </Button>
         </div>
       )}
+      {writeback}
       {draft}
     </section>
   );

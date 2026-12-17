@@ -162,6 +162,9 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	config.ThemeStoreEnabled = h.ThemeStore != nil
 	config.FeatureFlags = featureflags.EvaluateFrontendPublicFlags(r.Context(), h.FeatureFlags)
 	config.FeatureFlags[WorkspaceGuestsConfigKey] = h.guestsReleased(r.Context())
+	if h.Workbench.writesEnabled() {
+		config.FeatureFlags["workbench_yunxiao_writeback"] = true
+	}
 	if s := h.Workbench.passwords(); s != nil {
 		config.FeatureFlags["workbench_password_setup"] = true
 		_, err := s.load()

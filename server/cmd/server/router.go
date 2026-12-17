@@ -2481,6 +2481,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.With(handler.RequireHumanActor).Get("/yunxiao", h.WorkbenchYunxiao)
 				r.With(handler.RequireHumanActor).Post("/yunxiao", h.WorkbenchYunxiao)
 				r.Get("/yunxiao/scan", h.WorkbenchYunxiaoScan)
+				r.With(handler.RequireHumanActor).Get("/yunxiao/writeback", h.WorkbenchYunxiaoWriteback)
+				r.Post("/yunxiao/writeback", h.WorkbenchYunxiaoWriteback)
 				r.Post("/yunxiao/read", h.WorkbenchYunxiaoRead)
 				r.Get("/memory", h.WorkbenchMemory)
 				r.Post("/memory", h.RecordWorkbenchLesson)

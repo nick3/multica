@@ -1,5 +1,26 @@
 {
   "workbench": {
+    "yxSync": {
+      "heading": "Yunxiao updates",
+      "policy": "Dispatch starts work. Owner acceptance posts the saved result, or a short acceptance note if empty. Other changes require confirmation.",
+      "delivery": "Result on acceptance",
+      "comment": "Comment",
+      "description": "Replace entire description (Markdown)",
+      "status": "Exact workflow status name",
+      "started": "In progress on Yunxiao",
+      "sent": "Result posted",
+      "applied": "Last update",
+      "error": "Check the source and permissions before retrying.",
+      "pending": "Pending proposal",
+      "stage": "Save for acceptance",
+      "send": "Confirm and send to Yunxiao",
+      "discard": "Discard",
+      "edit": "Edit update",
+      "clear": "Clear saved result",
+      "image": "Optional screenshot from issue attachments (PNG/JPEG, up to 5 MB)",
+      "preview": "Preview",
+      "cancel": "Cancel"
+    },
     "yxPending": "Compte vérifié. Confirmez pour enregistrer.",
     "yxTitle": "Compte de réception Yunxiao",
     "yxToken": "Jeton personnel Yunxiao",

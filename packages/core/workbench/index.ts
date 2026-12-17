@@ -4,6 +4,7 @@ import { api } from "../api";
 import {
   accessSchema,
   ownerPasswordSchema,
+  writebackSchema,
   yunxiaoUserSchema,
   yunxiaoSchema,
   ackSchema,
@@ -171,4 +172,17 @@ export async function saveOwnerPassword(password: string, current: string) {
   if (!parseWorkbench(raw, ackSchema, "password")?.acknowledged) {
     throw new Error("Unconfirmed password change");
   }
+}
+
+export const writebackOptions = (ws: string, user: string, issue: string) =>
+  readOptions(ws, user, "yunxiao/writeback?issue=" + encodeURIComponent(issue), writebackSchema);
+
+export type WritebackState = z.infer<typeof writebackSchema>;
+export async function changeWriteback(issue: string, state: WritebackState, action: string, draft?: WritebackState["proposal"]) {
+  const raw = await api.request("/api/workbench/yunxiao/writeback", {
+    method: "POST",
+    headers: { "X-Workbench-Request": "1" },
+    body: JSON.stringify({ issue, version: state.version, rev: state.rev, action, draft }),
+  });
+  if (!parseWorkbench(raw, ackSchema, "writeback")?.acknowledged) throw new Error("Writeback not confirmed");
 }
