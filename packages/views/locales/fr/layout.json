@@ -1,5 +1,6 @@
 {
   "workbench": {
+    "yxPending": "Compte vérifié. Confirmez pour enregistrer.",
     "yxTitle": "Compte de réception Yunxiao",
     "yxToken": "Jeton personnel Yunxiao",
     "yxHint": "Autorisez la lecture des utilisateurs, projets et tâches. Le prochain contrôle lira les tâches du compte dédié confirmé.",

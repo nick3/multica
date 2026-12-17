@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest";
-import { boardSchema, collaborationSchema, decisionSchema, parseWorkbench, productScope } from "./schemas";
+import { boardSchema, collaborationSchema, decisionSchema, ownerPasswordSchema, parseWorkbench, productScope } from "./schemas";
 import { groupWork, filterWork } from "./groups";
 
 const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
@@ -22,6 +22,13 @@ const board = (cards: unknown[]) =>
   });
 
 describe("personal workbench", () => {
+  it("does not enable password changes for malformed verification responses", () => {
+    expect(parseWorkbench(null, ownerPasswordSchema, "password")).toBeNull();
+    expect(parseWorkbench({ verified: "yes" }, ownerPasswordSchema, "password")).toEqual({
+      configured: false,
+      verified: false,
+    });
+  });
   it("separates the requesting school from the edition and flags unresolved routing", () => {
     const scope = { project_id: id(400), version: 2, edition: "standard", reason: "Shared controls" };
     const base = { version: 2, project_id: id(400), space_name: "School A" };

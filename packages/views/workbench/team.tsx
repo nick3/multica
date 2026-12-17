@@ -17,6 +17,7 @@ import {
 } from "@multica/ui/icons";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../i18n";
+import { OwnerPassword } from "./owner-password";
 import { YunxiaoConnection } from "./yunxiao-connection";
 import { AppLink } from "../navigation";
 import { linkClass, useStamp } from "./common";
@@ -131,6 +132,7 @@ export function Team({ board, wsId, offline }: { board: WorkbenchBoard; wsId: st
         )}
         {intake && <YunxiaoConnection key={wsId} wsId={wsId} offline={offline} />}
       </section>
+      <OwnerPassword key={wsId} wsId={wsId} offline={offline} />
       <section>
         <div className="mb-3 flex items-center justify-between gap-3">
           <AppLink

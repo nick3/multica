@@ -1,5 +1,6 @@
 {
   "workbench": {
+    "yxPending": "Verified. Check the account below and select Use this account to save it.",
     "yxTitle": "Yunxiao intake account",
     "yxToken": "Yunxiao personal access token",
     "yxHint": "Allow read access to users, projects and work items. Verify the dedicated account before enabling it. The next scan reads work assigned to that account.",

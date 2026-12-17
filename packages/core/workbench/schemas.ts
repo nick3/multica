@@ -188,3 +188,8 @@ export const yunxiaoSchema = z.object({
   organization: z.string().min(1),
   user: yunxiaoUserSchema.nullish().catch(null),
 });
+
+export const ownerPasswordSchema = z.object({
+  configured: z.boolean().catch(false),
+  verified: z.boolean().catch(false),
+});

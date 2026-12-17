@@ -89,7 +89,7 @@ export function YunxiaoConnection({ wsId, offline }: { wsId: string; offline: bo
           </Button>
         )}
       </form>
-      {verified && <p className="break-all text-label" role="status">{verified.name} · {verified.id}</p>}
+      {verified && <p className="break-all text-label" role="status">{t(($) => $.workbench.yxPending)}<br /><span>{verified.name} · {verified.id}</span></p>}
     </div>
   );
 }

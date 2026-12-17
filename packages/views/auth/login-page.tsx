@@ -99,6 +99,9 @@ export function LoginPage({
   const reduceMotion = useReducedMotion();
   const [step, setStep] = useState<"email" | "code" | "cli_confirm">("email");
   const [email, setEmail] = useState("");
+  const passwordEnabled = useConfigStore((state) => state.featureFlags?.workbench_password_login === true);
+  const [useCode, setUseCode] = useState(false);
+  const passwordMode = passwordEnabled && !useCode;
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [otpShakeKey, setOtpShakeKey] = useState(0);
@@ -207,15 +210,17 @@ export function LoginPage({
   );
 
   const handleVerify = useCallback(
-    async (value: string) => {
-      if (value.length !== 6) return;
+    async (value: string, password = false) => {
+      if (password ? !value : value.length !== 6) return;
       setLoading(true);
       setError("");
       try {
         if (cliCallback) {
           // CLI path: verify credentials, then require an explicit confirmation
           // step showing the target callback host before redirecting the token.
-          const { token, user } = await api.verifyCode(email, value);
+          const { token, user } = password
+            ? await api.passwordLogin(email, value)
+            : await api.verifyCode(email, value);
           localStorage.setItem("multica_token", token);
           api.setToken(token);
           onTokenObtained?.();
@@ -231,12 +236,18 @@ export function LoginPage({
         // caller's onSuccess can read it synchronously to compute a destination
         // URL (first workspace's slug, or /workspaces/new for zero-workspace
         // users).
-        await useAuthStore.getState().verifyCode(email, value);
+        if (password) await useAuthStore.getState().loginWithPassword(email, value);
+        else await useAuthStore.getState().verifyCode(email, value);
         const wsList = await api.listWorkspaces();
         qc.setQueryData(workspaceKeys.list(), wsList);
         onTokenObtained?.();
         onSuccess();
       } catch (err) {
+        if (password) {
+          setLoading(false);
+          setError(t(($) => $.password.invalid));
+          return;
+        }
         setError(
           err instanceof Error
             ? err.message
@@ -451,7 +462,7 @@ export function LoginPage({
                     {t(($) => $.signin.title)}
                   </CardTitle>
                   <CardDescription>
-                    {t(($) => $.signin.description)}
+                    {passwordMode ? t(($) => $.password.description) : t(($) => $.signin.description)}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
@@ -464,11 +475,20 @@ export function LoginPage({
                       </AlertDescription>
                     </Alert>
                   )}
-                  <form id="login-form" onSubmit={handleSendCode} className="space-y-4">
+                  <form id="login-form" onSubmit={(event) => {
+                    event.preventDefault();
+                    if (loading) return;
+                    if (passwordMode) {
+                      const input = event.currentTarget.elements.namedItem("password");
+                      if (input instanceof HTMLInputElement) void handleVerify(input.value, true);
+                    } else void handleSendCode();
+                  }} className="space-y-4">
                     <div className="space-y-2">
                       <Label htmlFor="login-email">{t(($) => $.common.email)}</Label>
                       <Input
                         id="login-email"
+                        name="email"
+                        autoComplete="username"
                         type="email"
                         placeholder={t(($) => $.common.email_placeholder)}
                         value={email}
@@ -477,6 +497,12 @@ export function LoginPage({
                         required
                       />
                     </div>
+                    {passwordMode && (
+                      <div className="space-y-2">
+                        <Label htmlFor="login-password">{t(($) => $.password.label)}</Label>
+                        <Input id="login-password" name="password" type="password" autoComplete="current-password" required disabled={loading} />
+                      </div>
+                    )}
                     {error && (
                       <p role="alert" className="text-body text-destructive">{error}</p>
                     )}
@@ -490,10 +516,16 @@ export function LoginPage({
                     size="lg"
                     disabled={!email || loading}
                   >
-                    {loading
+                    {passwordMode ? t(($) => $.password.submit) : loading
                       ? t(($) => $.signin.sending)
                       : t(($) => $.signin.continue)}
                   </Button>
+                  {passwordEnabled && (
+                    <Button type="button" variant="ghost" size="sm" disabled={loading}
+                      onClick={() => { setError(""); setUseCode(!useCode); }}>
+                      {passwordMode ? t(($) => $.password.byCode) : t(($) => $.password.byPassword)}
+                    </Button>
+                  )}
                   {(google || onGoogleLogin) && (
                     <Button
                       type="button"

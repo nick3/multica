@@ -1,5 +1,6 @@
 {
   "workbench": {
+    "yxPending": "Conta verificada. Confirme para salvar.",
     "yxTitle": "Conta de entrada do Yunxiao",
     "yxToken": "Token de acesso pessoal",
     "yxHint": "Permita a leitura de usuários, projetos e tarefas. A próxima verificação lerá as tarefas da conta dedicada confirmada.",

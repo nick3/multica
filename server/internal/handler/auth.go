@@ -592,6 +592,9 @@ func (h *Handler) VerifyCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s := h.Workbench.passwords(); s != nil && h.Workbench.owner == user.ID {
+		s.verified(tokenString)
+	}
 	// Set HttpOnly auth cookie (browser clients) + CSRF cookie.
 	if err := auth.SetAuthCookies(w, tokenString); err != nil {
 		slog.Warn("failed to set auth cookies", "error", err)

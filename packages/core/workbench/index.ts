@@ -3,6 +3,7 @@ import type { z } from "zod";
 import { api } from "../api";
 import {
   accessSchema,
+  ownerPasswordSchema,
   yunxiaoUserSchema,
   yunxiaoSchema,
   ackSchema,
@@ -156,4 +157,18 @@ export async function configureYunxiao(action: YunxiaoAction, token?: string, ac
     throw new Error("Unconfirmed account change");
   }
   return null;
+}
+
+export const ownerPasswordOptions = (wsId: string, userId: string) =>
+  readOptions(wsId, userId, "password", ownerPasswordSchema);
+
+export async function saveOwnerPassword(password: string, current: string) {
+  const raw = await api.request("/api/workbench/password", {
+    method: "POST",
+    headers: { "X-Workbench-Request": "1" },
+    body: JSON.stringify({ current, password }),
+  });
+  if (!parseWorkbench(raw, ackSchema, "password")?.acknowledged) {
+    throw new Error("Unconfirmed password change");
+  }
 }

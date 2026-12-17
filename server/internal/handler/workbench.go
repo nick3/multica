@@ -19,6 +19,7 @@ import (
 // The board uses the same workspace, issues and run history as the rest of
 // Multica. Import rights belong to one run-only automation and its owner.
 type PersonalWorkbench struct {
+	password     *ownerPassword
 	yunxiao      *yunxiaoStore
 	workspace    pgtype.UUID
 	owner        pgtype.UUID
@@ -63,6 +64,7 @@ func NewPersonalWorkbench(origin string) *PersonalWorkbench {
 		return nil
 	}
 	cfg := &PersonalWorkbench{owner: owner, workspace: workspace, origin: origin}
+	cfg.initPassword(os.Getenv("MULTICA_OWNER_PASSWORD_DIR"))
 	raw := os.Getenv("MULTICA_WORKBENCH_INTAKE")
 	if raw == "" {
 		return cfg

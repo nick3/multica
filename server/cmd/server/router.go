@@ -1786,6 +1786,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	siteStarReadRL := middleware.RateLimit(rdb, envPositiveInt("RATE_LIMIT_SITE_STAR_READ", 30), time.Minute, trustedProxies)
 	siteStarSpinRL := middleware.RateLimit(rdb, envPositiveInt("RATE_LIMIT_SITE_STAR_SPIN", 40), time.Minute, trustedProxies)
 	r.With(authRL).Post("/auth/send-code", h.SendCode)
+	r.With(authVerifyRL).Post("/auth/password", h.OwnerPasswordLogin)
 	r.With(authVerifyRL).Post("/auth/verify-code", h.VerifyCode)
 	r.With(authRL).Post("/auth/google", h.GoogleLogin)
 	// `multica login --remote` redeems its one-time code here (MUL-11130).
@@ -2475,6 +2476,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.With(handler.RequireHumanActor).Post("/draft", h.SetWorkbenchDraft)
 				r.Get("/draft", h.WorkbenchDraft)
 				r.Get("/assignment", h.WorkbenchAssignment)
+				r.With(handler.RequireHumanActor).Get("/password", h.WorkbenchPassword)
+				r.With(handler.RequireHumanActor, authVerifyRL).Post("/password", h.WorkbenchPassword)
 				r.With(handler.RequireHumanActor).Get("/yunxiao", h.WorkbenchYunxiao)
 				r.With(handler.RequireHumanActor).Post("/yunxiao", h.WorkbenchYunxiao)
 				r.Get("/yunxiao/scan", h.WorkbenchYunxiaoScan)

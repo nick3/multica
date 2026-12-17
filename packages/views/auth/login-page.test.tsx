@@ -29,6 +29,7 @@ function renderWithI18n(ui: ReactElement) {
 
 const mockSendCode = vi.hoisted(() => vi.fn());
 const mockVerifyCode = vi.hoisted(() => vi.fn());
+const mockPasswordLogin = vi.hoisted(() => vi.fn());
 const mockApiListWorkspaces = vi.hoisted(() => vi.fn());
 const mockApiVerifyCode = vi.hoisted(() => vi.fn());
 const mockApiSetToken = vi.hoisted(() => vi.fn());
@@ -52,6 +53,7 @@ vi.mock("@multica/core/auth", () => ({
       const state = {
         sendCode: mockSendCode,
         verifyCode: mockVerifyCode,
+        loginWithPassword: mockPasswordLogin,
         expired: mockAuthState.expired,
         accessNotAllowed: mockAuthState.accessNotAllowed,
       };
@@ -61,6 +63,7 @@ vi.mock("@multica/core/auth", () => ({
       getState: () => ({
         sendCode: mockSendCode,
         verifyCode: mockVerifyCode,
+        loginWithPassword: mockPasswordLogin,
       }),
     },
   ),
@@ -120,12 +123,27 @@ describe("LoginPage", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    configStore.getState().setFeatureFlags({});
     configStore.getState().setDaemonConfig({ daemonSetupTarget: "unknown" });
   });
 
   // -------------------------------------------------------------------------
   // Email step rendering
   // -------------------------------------------------------------------------
+
+  it("signs in with a configured password without sending an email code", async () => {
+    configStore.getState().setFeatureFlags({ workbench_password_login: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mockPasswordLogin.mockResolvedValueOnce(undefined);
+    mockApiListWorkspaces.mockResolvedValueOnce([{ id: "ws-1" }]);
+    renderWithI18n(<LoginPage onSuccess={onSuccess} />);
+    await user.type(screen.getByRole("textbox"), "owner@example.test");
+    await user.type(screen.getByLabelText("Password"), "a sample test passphrase");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+    expect(mockPasswordLogin).toHaveBeenCalledWith("owner@example.test", "a sample test passphrase");
+    expect(mockSendCode).not.toHaveBeenCalled();
+  });
 
   it("says the session expired when that is why the user is here", () => {
     mockAuthState.expired = true;
