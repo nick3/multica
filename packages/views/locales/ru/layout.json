@@ -1,5 +1,9 @@
 {
   "workbench": {
+    "managerHome": "Пространство менеджера",
+    "managerHomeFor": "Рабочее пространство менеджера продукта «{{product}}»",
+    "productSuggestion": "Предложение менеджера продукта",
+    "toVerify": "Нужно проверить",
     "positionAgreed": "Согласие",
     "positionQuestion": "Нужно уточнение",
     "positionDisputed": "Есть возражения",

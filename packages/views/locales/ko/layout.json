@@ -1,5 +1,9 @@
 {
   "workbench": {
+    "managerHome": "담당자 워크스페이스",
+    "managerHomeFor": "{{product}} 제품 관리자의 워크스페이스",
+    "productSuggestion": "제품 관리자 제안",
+    "toVerify": "확인 필요",
     "positionAgreed": "동의함",
     "positionQuestion": "확인 필요",
     "positionDisputed": "이견 있음",

@@ -59,6 +59,23 @@ func intakeScope(raw json.RawMessage, executable, scopePath string) (yunxiao.Sco
 	return yunxiao.LoadScope(scopePath)
 }
 
+// Fetch only after StartTask. A resumed session needs a fresh read with
+// its own token, including when the edition or upstream version changed.
+func (d *Daemon) productReferences(ctx context.Context, task Task) json.RawMessage {
+	token, err := taskScopedAuthToken(task)
+	if err != nil || task.IssueID == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	api := cli.NewAPIClient(d.cfg.ServerBaseURL, task.WorkspaceID, token)
+	var data json.RawMessage
+	if api.GetJSON(ctx, "/api/workbench/memory", &data) != nil {
+		return nil
+	}
+	return data
+}
+
 func (d *Daemon) scanWorkbench(ctx context.Context, task Task) (string, bool, error) {
 	if task.IssueID != "" || task.AutopilotRunID == "" || task.Agent == nil || task.WorkspaceID != os.Getenv("MULTICA_WORKBENCH_WORKSPACE") || task.AgentID != os.Getenv("MULTICA_WORKBENCH_DIRECTOR") {
 		return "", false, errors.New("unexpected workbench task or agent")

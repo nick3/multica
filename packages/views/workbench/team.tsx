@@ -70,7 +70,7 @@ export function Team({ board, wsId, offline }: { board: WorkbenchBoard; wsId: st
   const stamp = useStamp();
   const agents = new Map(board.agents.map((a) => [a.id, a]));
   return (
-    <div className="mx-auto max-w-5xl space-y-8">
+    <div className="mx-auto max-w-5xl space-y-8 pb-12 md:pb-0">
       <section>
         <div className="mb-2 flex items-center justify-between gap-3">
           <AppLink
@@ -213,10 +213,25 @@ export function Team({ board, wsId, offline }: { board: WorkbenchBoard; wsId: st
             {t(($) => $.workbench.knowledge)}
           </AppLink>
           {board.folders.map((folder) => (
-            <AppLink key={folder.id} href={paths.docFolder(folder.id)} className={rowClass}>
-              <span className="min-w-0 flex-1 font-medium">{folder.title}</span>
-              <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-            </AppLink>
+            <div key={folder.id} className="flex items-center gap-3 border-b">
+              <AppLink
+                href={paths.docFolder(folder.id)}
+                className={cn(rowClass, "flex-1 border-b-0")}
+              >
+                <span className="min-w-0 flex-1 font-medium">{folder.title}</span>
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+              </AppLink>
+              {folder.home_id && (
+                <AppLink
+                  className={cn(linkClass, "max-w-1/2 py-2 pr-2")}
+                  href={paths.docDetail(folder.home_id)}
+                  aria-label={t(($) => $.workbench.managerHomeFor, { product: folder.title })}
+                >
+                  {t(($) => $.workbench.managerHome)}
+                  <ArrowUpRight className="size-3.5 shrink-0" />
+                </AppLink>
+              )}
+            </div>
           ))}
         </section>
       </div>

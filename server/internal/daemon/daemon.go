@@ -9868,6 +9868,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	stopPrepareLease()
 	prepareComplete = true
 	cancelPrepare()
+	if task.WorkbenchMemory {
+		task.ProductReferences = d.productReferences(ctx, task)
+	}
 	if task.AutopilotID != "" && task.AutopilotID == os.Getenv("MULTICA_WORKBENCH_AUTOPILOT_ID") {
 		report, needsModel, scanErr := d.scanWorkbench(ctx, task)
 		if scanErr != nil {

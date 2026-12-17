@@ -100,6 +100,18 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
               : t(($) => $.workbench.standardEdition)}
           </p>
           <p className="whitespace-pre-wrap text-muted-foreground">{scope.reason}</p>
+          {card.product_note && (
+            <dl className="space-y-1 pt-2">
+              <dt className="font-medium">{t(($) => $.workbench.productSuggestion)}</dt>
+              <dd className="whitespace-pre-wrap">{card.product_note.lesson}</dd>
+              {card.product_note.pending && (
+                <>
+                  <dt className="pt-1 font-medium text-warning">{t(($) => $.workbench.toVerify)}</dt>
+                  <dd className="whitespace-pre-wrap">{card.product_note.pending}</dd>
+                </>
+              )}
+            </dl>
+          )}
           {scope.file && (
             <div className="flex flex-wrap gap-3">
               <DesignLink file={scope.file} node={scope.page} label={t(($) => $.workbench.sourcePage)} />

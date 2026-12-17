@@ -32,10 +32,12 @@ type PersonalWorkbench struct {
 
 // Products are destinations, independent of the source project directory.
 type workbenchProduct struct {
-	Project pgtype.UUID       `json:"project_id"`
-	Lead    pgtype.UUID       `json:"lead_id"`
-	Hints   []string          `json:"hints"`
-	Designs []workbenchDesign `json:"designs"`
+	Project     pgtype.UUID       `json:"project_id"`
+	Lead        pgtype.UUID       `json:"lead_id"`
+	Hints       []string          `json:"hints"`
+	Designs     []workbenchDesign `json:"designs"`
+	LibraryPath string            `json:"library,omitempty"`
+	library     *productLibrary
 }
 
 type workbenchDesign struct {
@@ -102,6 +104,12 @@ func NewPersonalWorkbench(origin string) *PersonalWorkbench {
 					return cfg
 				}
 				pages[key] = true
+			}
+			if p.LibraryPath != "" {
+				p.library = loadProductLibrary(p)
+				if p.library == nil {
+					slog.Warn("product memory disabled: check the private library and its project binding")
+				}
 			}
 			products[p.Project] = p
 			leads[p.Lead] = true

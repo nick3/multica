@@ -138,6 +138,16 @@ func TestWorkbenchCollaboration(t *testing.T) {
 	move(initial, summary, 409)
 	finish(initial)
 	invited := expect(root, peer)
+	enableTestLibrary(t, h, second)
+	var refs struct {
+		Project string `json:"project_id"`
+		Edition string `json:"edition"`
+	}
+	testutil.Call(t, h.WorkbenchMemory, request(invited, "/api/workbench/memory", nil)).Want(200).JSON(&refs)
+	if refs.Project != second || refs.Edition != "" {
+		t.Fatal("guest received another product's context")
+	}
+	testutil.Call(t, h.RecordWorkbenchLesson, request(invited, "/api/workbench/memory", nil)).Want(403)
 	act(invited, collaborationRequest{Action: "ask", Project: first, Message: "Redirect"}, 409)
 	testutil.Call(t, h.WorkbenchAssignment, request(invited, "/api/workbench/assignment", nil)).Want(403)
 	act(invited, collaborationRequest{Action: "reply", Position: "question", Message: "Which revision should be used after an edit?"}, 200)
@@ -232,6 +242,8 @@ func TestWorkbenchCollaboration(t *testing.T) {
 	finish(designRun)
 	check := expect(child, peer)
 	testutil.Call(t, h.WorkbenchAssignment, request(check, "/api/workbench/assignment", nil)).Want(200)
+	testutil.Call(t, h.WorkbenchMemory, request(check, "/api/workbench/memory", nil)).Want(200)
+	testutil.Call(t, h.RecordWorkbenchLesson, request(check, "/api/workbench/memory", nil)).Want(403)
 	move(check, "done", 200)
 	finish(check)
 	ready := expect(secondTask, peer)

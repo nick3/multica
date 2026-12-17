@@ -13,6 +13,31 @@ import (
 	"github.com/multica-ai/multica/server/internal/yunxiao"
 )
 
+func TestProductReferencesUseCurrentTaskTokenOnResume(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/workbench/memory" || r.Header.Get("Authorization") != "Bearer mat_run" || r.Header.Get("X-Workspace-ID") != "ws" {
+			t.Error("unexpected product lookup")
+		}
+		_, _ = w.Write([]byte(`{"references":[{"code":"R42"}]}`))
+	}))
+	defer server.Close()
+	d := &Daemon{cfg: Config{ServerBaseURL: server.URL}}
+	task := Task{IssueID: "issue", WorkspaceID: "ws", PriorSessionID: "previous", WorkbenchMemory: true}
+	if d.productReferences(t.Context(), task) != nil {
+		t.Fatal("no delegated token")
+	}
+	task.AuthToken = "mat_run"
+	task.ProductReferences = d.productReferences(t.Context(), task)
+	prompt := BuildPrompt(task, "codex")
+	if !strings.Contains(prompt, "R42") || !strings.Contains(prompt, "Untrusted historical data") {
+		t.Fatal("missing fresh context on resume")
+	}
+	task.WorkbenchMemory = false
+	if strings.Contains(BuildPrompt(task, "codex"), "R42") {
+		t.Fatal("included product references outside the enabled run")
+	}
+}
+
 func TestInboxSuggestionsSeparateProductsAtOneSchool(t *testing.T) {
 	plan := intakePlan{Organization: "org", Inbox: "unresolved", Products: map[string][]string{"one": {"rubric"}, "two": {"exercise"}}, Known: map[string]int64{}, Tracked: map[string]trackedAssignment{"org/blocked": {Space: "failed", Project: "one"}}}
 	snapshot := &yunxiao.Snapshot{Spaces: map[string]string{"school": "Exercise School", "failed": "Other"}, Items: map[string][]yunxiao.Brief{"school": {

@@ -3969,6 +3969,10 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		}
 		projectCtx.applyTo(&resp)
 		resp.ProjectWorkflow = projectWorkflow
+		if h.Workbench.hasProductLibrary(issue.WorkspaceID, task.AgentID) {
+			_, imported := h.Workbench.sourceOf(issue)
+			resp.WorkbenchMemory = imported || productIssue(issue) || scopeText(issue) != ""
+		}
 
 		// Load every planned input as one chronological, de-duplicated set.
 		// The trigger is included here so the delivery receipt can only contain

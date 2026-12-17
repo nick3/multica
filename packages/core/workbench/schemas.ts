@@ -32,6 +32,10 @@ const card = z.object({
   source_hash: text,
   space_name: text,
   product_scope: text,
+  product_note: z
+    .object({ lesson: z.string().min(1), pending: text })
+    .nullish()
+    .catch(null),
   product_parent: text,
   collaboration: text,
   collaboration_version: number,
@@ -78,7 +82,9 @@ export const boardSchema = z.object({
   projects: z.array(project),
   agents: z.array(agent).default([]),
   automations: z.array(automation).default([]),
-  folders: z.array(z.object({ id: z.uuid(), title: z.string() })).default([]),
+  folders: z
+    .array(z.object({ id: z.uuid(), title: z.string(), home_id: z.uuid().nullish().catch(null) }))
+    .default([]),
 });
 const scopeSchema = z.object({
   project_id: z.uuid(),

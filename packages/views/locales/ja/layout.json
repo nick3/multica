@@ -1,5 +1,9 @@
 {
   "workbench": {
+    "managerHome": "担当者のワークスペース",
+    "managerHomeFor": "{{product}} のプロダクトマネージャーのワークスペース",
+    "productSuggestion": "プロダクトマネージャーの提案",
+    "toVerify": "要確認",
     "positionAgreed": "合意済み",
     "positionQuestion": "確認事項あり",
     "positionDisputed": "異議あり",

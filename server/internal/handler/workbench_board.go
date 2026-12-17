@@ -18,6 +18,11 @@ WITH projects AS MATERIALIZED (
     FROM project p
     WHERE p.workspace_id=$1 AND p.archived_at IS NULL
       AND NOT (p.id = ANY(COALESCE($3::uuid[], '{}')))
+), libraries AS MATERIALIZED (
+    SELECT p.id::text AS project_id,d.folder_id,d.id AS home_id
+    FROM projects p JOIN doc d ON d.workspace_id=$1 AND d.owner_id=$2 AND d.visibility='private'
+        AND d.id::text=($8::jsonb->p.id::text->>'home') AND d.folder_id::text=($8::jsonb->p.id::text->>'folder')
+    WHERE p.product AND p.lead_type='agent' AND p.lead_id::text=($8::jsonb->p.id::text->>'lead')
 ), visible AS MATERIALIZED (
     SELECT i.id, i.number, i.title, i.status, i.priority, i.project_id, i.parent_issue_id,
            i.assignee_type, i.assignee_id, i.revision, i.last_activity_at, i.updated_at,
@@ -25,6 +30,8 @@ WITH projects AS MATERIALIZED (
            CASE WHEN pg_input_is_valid(i.metadata->>'workbench.collaboration','jsonb')
                 THEN (i.metadata->>'workbench.collaboration')::jsonb END AS discussion,
            i.metadata->>'workbench.space_name' AS space_name, i.metadata->>'workbench.scope' AS product_scope,
+           CASE WHEN pg_input_is_valid(i.metadata->>'workbench.lessons','jsonb')
+                THEN (i.metadata->>'workbench.lessons')::jsonb -> -1 END AS note,
            i.metadata->'workbench.source' AS source, i.metadata->'workbench.version' AS version,
            i.metadata->'workbench.observed' AS observed, i.metadata->>'workbench.availability' AS availability,
            CASE WHEN i.status='in_review' AND i.assignee_id IS NULL THEN left(i.metadata->>'review_question',320) END AS pending_question
@@ -50,6 +57,10 @@ WITH projects AS MATERIALIZED (
            COALESCE(i.assignee_type='member' AND i.assignee_id=$2,false) AS mine,
            i.revision, i.source, i.version, i.observed, i.availability, q.status AS run_status,
            i.space_name, i.product_scope, CASE WHEN parent.id::text=i.product_parent THEN i.product_parent END AS product_parent,
+           CASE WHEN i.note->>'scope_fingerprint'=encode(sha256(convert_to(i.product_scope,'UTF8')),'hex')
+                AND i.note->>'project_id'=i.project_id::text AND i.note->'version'=i.version
+                AND i.project_id::text IN (SELECT project_id FROM libraries)
+                THEN jsonb_build_object('lesson',i.note->>'lesson','pending',i.note->>'pending') END AS product_note,
            i.discussion->'version' AS collaboration_version,
            i.discussion->>'phase' AS collaboration, turn.id AS turn_project,
            CASE WHEN i.discussion IS NOT NULL THEN (SELECT jsonb_agg(p.id) FROM projects p
@@ -89,7 +100,8 @@ WITH projects AS MATERIALIZED (
     FROM autopilot a WHERE a.workspace_id=$1 AND a.created_by_type='member' AND a.created_by_id=$2 AND a.status<>'archived'
       AND (a.project_id IS NULL OR a.project_id IN (SELECT id FROM projects))
 ), folders AS (
-    SELECT f.id,f.title FROM doc_folder f WHERE f.workspace_id=$1 AND f.owner_id=$2 AND f.visibility='private' AND f.parent_id IS NULL
+    SELECT f.id,f.title,l.home_id FROM doc_folder f LEFT JOIN libraries l ON l.folder_id=f.id
+    WHERE f.workspace_id=$1 AND f.owner_id=$2 AND f.visibility='private' AND f.parent_id IS NULL
 )
 SELECT jsonb_build_object(
     'auto_dispatch',COALESCE((SELECT settings->>'workbench_dispatch' FROM workspace WHERE id=$1)=$5::uuid::text,false),
@@ -114,14 +126,18 @@ func (h *Handler) WorkbenchBoard(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	prefix := h.getIssuePrefix(ctx, cfg.workspace)
 	products := make([]string, 0, len(cfg.products))
-	for id := range cfg.products {
+	libraries := map[string]map[string]string{}
+	for id, product := range cfg.products {
 		products = append(products, uuidToString(id))
+		if book := product.library; book != nil {
+			libraries[uuidToString(id)] = map[string]string{"folder": uuidToString(book.Folder), "home": uuidToString(book.Home), "lead": uuidToString(product.Lead)}
+		}
 	}
 	var data json.RawMessage
 	tx, err := h.TxStarter.Begin(ctx)
 	if err == nil {
 		defer tx.Rollback(ctx)
-		err = tx.QueryRow(ctx, workbenchBoardQuery, cfg.workspace, cfg.owner, hidden.Param(), prefix, cfg.pilot, cfg.inbox, products).Scan(&data)
+		err = tx.QueryRow(ctx, workbenchBoardQuery, cfg.workspace, cfg.owner, hidden.Param(), prefix, cfg.pilot, cfg.inbox, products, libraries).Scan(&data)
 	}
 	if err != nil {
 		if writeQueryCancellation(w, r, err) {

@@ -1,5 +1,9 @@
 {
   "workbench": {
+    "managerHome": "Espaço do gerente",
+    "managerHomeFor": "Espaço do gerente de produto de {{product}}",
+    "productSuggestion": "Sugestão do gerente de produto",
+    "toVerify": "A verificar",
     "positionAgreed": "De acordo",
     "positionQuestion": "Pede esclarecimento",
     "positionDisputed": "Discorda",

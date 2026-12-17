@@ -1,5 +1,9 @@
 {
   "workbench": {
+    "managerHome": "经理工作空间",
+    "managerHomeFor": "{{product}}产品经理工作空间",
+    "productSuggestion": "产品经理建议",
+    "toVerify": "待核实",
     "positionAgreed": "已确认",
     "positionQuestion": "有待澄清",
     "positionDisputed": "有分歧",
