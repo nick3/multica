@@ -66,8 +66,8 @@ func (cfg *PersonalWorkbench) schoolMatches(root db.Issue, scope productScope) b
 	return true
 }
 
-// A file can contain both shared and school-specific pages. An unlisted
-// page needs the owner's explicit confirmation on this exact request.
+// Known pages constrain the product, edition and school. Authorization
+// for a previously unseen page is a separate policy decision.
 func (cfg *PersonalWorkbench) matchesDesign(s productScope, page string, draft bool) bool {
 	for id, product := range cfg.products {
 		for _, d := range product.Designs {
@@ -77,8 +77,8 @@ func (cfg *PersonalWorkbench) matchesDesign(s productScope, page string, draft b
 			if uuidToString(id) != s.Project {
 				return false
 			}
-			if d.Page == page {
-				return !draft && s.Edition == d.Edition && s.School == d.School
+			if d.Page == page && (draft || s.Edition != d.Edition || s.School != d.School) {
+				return false
 			}
 		}
 	}
@@ -215,8 +215,18 @@ func (h *Handler) SetWorkbenchScope(w http.ResponseWriter, r *http.Request) {
 		if !ok || coordinating || source.paused() || source.Version != in.Version || row.ProjectID != root.ProjectID || row.AssigneeID != root.AssigneeID || row.AssigneeType.String != "agent" || row.Status != "in_progress" {
 			return row, errors.New("request changed")
 		}
+		grant, policy := h.Workbench.automaticGrant(row, scope)
+		meta := parseIssueMetadata(row.Metadata)
 		if scopeText(row) == string(raw) {
-			return row, nil
+			// Allow a retry after enabling automatic copies, without replacing
+			// an explicit destination or restoring revoked access.
+			if grant == "" || meta[draftKey] != nil || meta[draftPolicyKey] != nil || row.Revision != in.Revision {
+				return row, nil
+			}
+			if err := saveDraftGrant(ctx, q, row, grant, policy); err != nil {
+				return row, err
+			}
+			return q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: row.ID, WorkspaceID: row.WorkspaceID})
 		}
 		if row.Revision != in.Revision {
 			return row, errors.New("stale decision")
@@ -230,10 +240,13 @@ func (h *Handler) SetWorkbenchScope(w http.ResponseWriter, r *http.Request) {
 				return row, errors.New("design is still active")
 			}
 		}
-		if parseIssueMetadata(row.Metadata)[draftKey] != nil {
-			if _, err = q.DeleteIssueMetadataKey(ctx, db.DeleteIssueMetadataKeyParams{ID: row.ID, WorkspaceID: row.WorkspaceID, Key: draftKey}); err != nil {
-				return row, err
-			}
+		// Persist the exact grant with the scope in the same transaction.
+		// The board, the designer and the review gate see the same version.
+		if meta[draftPolicyKey] == "revoked" {
+			grant, policy = "", "revoked"
+		}
+		if err := saveDraftGrant(ctx, q, row, grant, policy); err != nil {
+			return row, err
 		}
 		value, _ := json.Marshal(string(raw))
 		if _, err = q.SetIssueMetadataKey(ctx, db.SetIssueMetadataKeyParams{ID: row.ID, WorkspaceID: row.WorkspaceID, Key: scopeKey, Value: value}); err != nil {

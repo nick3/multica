@@ -10,21 +10,30 @@ async function createDraft({ page, sourcePage, sourceFrame, samePage, editingCop
   if (previous.length > 1) throw new Error("Review multiple existing drafts");
   const link = id => "https://www.figma.com/design/" + plan.file + "/?node-id=" + id.replace(":", "-");
   const existing = previous[0];
+  // A component set may be the approved design (e.g. several page variants).
+  // Never accept a standalone component or clone a variant out of its set.
+  const designRoot = n => n?.type === "FRAME" || (samePage && n?.type === "COMPONENT_SET");
+  const editTarget = n => n?.type === "FRAME" || (samePage && n?.type === "COMPONENT" && n.parent?.type === "COMPONENT_SET");
   if (samePage !== (sourcePage === page) || (samePage && (!sourceFrame || (editingCopy ? plan.node === sourceFrame : plan.node !== sourceFrame)))) {
     throw new Error("Missing explicit same-page authorization");
   }
-  if (editingCopy && (!samePage || !existing || existing.id !== plan.node || existing.type !== "FRAME" || existing.name.startsWith("[pending]"))) throw new Error("Check the new frame");
+  if (editingCopy && (!samePage || !existing || existing.id !== plan.node || !designRoot(existing) || existing.name.startsWith("[pending]"))) throw new Error("Check the new frame");
   if (!editingCopy && existing) {
-    if (existing.id === plan.node || existing.type !== "FRAME" || existing.name.startsWith("[pending]")) {
+    if (existing.id === plan.node || !designRoot(existing) || existing.name.startsWith("[pending]")) {
       throw new Error("Inspect the incomplete draft before retrying");
     }
     return { reused: true, page, id: existing.id, url: link(existing.id) };
   }
   const source = await figma.getNodeByIdAsync(plan.node);
-  if (!source || source.type !== "FRAME" || source.parent?.type !== "PAGE") {
-    throw new Error("Choose a top-level source frame");
+  // A section can organize a page-level design. Only the exact granted
+  // frame may cross that boundary, and edits still require a direct page child.
+  const section = !editingCopy && samePage && source && source.id === sourceFrame && source.parent?.type === "SECTION"
+    ? source.parent : null;
+  const container = section ? section.parent : source?.parent;
+  if (!source || !designRoot(source) || container?.type !== "PAGE") {
+    throw new Error("Choose a page-level source frame or a frame directly in a page section");
   }
-  if (sourcePage && (source.parent.id !== sourcePage || (!editingCopy && sourceFrame && source.id !== sourceFrame))) {
+  if (sourcePage && (container.id !== sourcePage || (!editingCopy && sourceFrame && source.id !== sourceFrame))) {
     throw new Error("Check the source page for this product edition");
   }
   const layers = new Map([[source.id, source]]);
@@ -34,7 +43,7 @@ async function createDraft({ page, sourcePage, sourceFrame, samePage, editingCop
   for (const edit of edits) {
     const layer = layers.get(edit.node);
     if (!layer) throw new Error("Unknown source layer: " + edit.node);
-    if (edit.into && layers.get(edit.into)?.type !== "FRAME") throw new Error("Missing destination frame");
+    if (edit.into && !editTarget(layers.get(edit.into))) throw new Error("Missing destination frame");
     if (edit.duplicate && layer === source) throw new Error("Duplicate a source child only");
     if (edit.properties && layer.type !== "INSTANCE") throw new Error("Expected an instance");
     if (edit.text !== undefined) {
@@ -68,7 +77,10 @@ async function createDraft({ page, sourcePage, sourceFrame, samePage, editingCop
   }
   // Capture the canvas after all asynchronous reads. Use both layout and
   // painted bounds so rotated, overflowing, hidden and shadowed nodes count.
-  if ((editingCopy ? !source.name.endsWith(marker) : findPrevious().length > 0) || source.removed || (sourcePage && source.parent?.id !== sourcePage)) {
+  const stillOnPage = () => !source.removed && (section
+    ? !section.removed && source.parent?.id === section.id && section.parent?.type === "PAGE" && section.parent.id === sourcePage
+    : source.parent?.type === "PAGE" && (!sourcePage || source.parent.id === sourcePage));
+  if ((editingCopy ? !source.name.endsWith(marker) : findPrevious().length > 0) || !stillOnPage()) {
     throw new Error("Canvas changed during preparation. Recheck the draft.");
   }
   function bounds(node) {
@@ -82,9 +94,10 @@ async function createDraft({ page, sourcePage, sourceFrame, samePage, editingCop
   const occupied = original.map(bounds);
   const signature = nodes => JSON.stringify(nodes.map(n => [n.id,n.name,n.type,n.x,n.y,n.width,n.height,n.rotation,n.visible,n.locked]));
   const before = signature(original);
+  const sectionBefore = section && signature(section.children);
   const right = occupied.reduce((edge, r) => Math.max(edge,r[2]), 0);
   const gap = 160;
-  const top = samePage ? source.y : 160;
+  const top = samePage ? (section ? section.y + source.y : source.y) : 160;
   const copy = editingCopy ? source : source.clone();
   if (!copy || (!editingCopy && copy.id === source.id) || original.some(n => n.id === copy.id)) throw new Error("Expected a new frame");
   try {
@@ -126,7 +139,7 @@ async function createDraft({ page, sourcePage, sourceFrame, samePage, editingCop
       if (!node || node.removed || !inCopy(node)) throw new Error("Recheck the source hierarchy");
       if (edit.duplicate) {
         const parent = edit.into ? copies.get(edit.into) : node.parent;
-        if (!parent || parent.removed || !inCopy(parent) || parent.type !== "FRAME") throw new Error("Choose an editable frame");
+        if (!parent || parent.removed || !inCopy(parent) || !editTarget(parent)) throw new Error("Choose an editable frame");
         node = node.clone();
         parent.appendChild(node);
       }
@@ -150,7 +163,8 @@ async function createDraft({ page, sourcePage, sourceFrame, samePage, editingCop
     if (copy.parent?.id !== page || occupied.some(o => result[0] < o[2] + gap && result[2] > o[0] - gap && result[1] < o[3] + gap && result[3] > o[1] - gap)) {
       throw new Error("No clear area for the completed frame");
     }
-    if (before !== signature(destination.children.filter(n => n.id !== copy.id))) {
+    if (before !== signature(destination.children.filter(n => n.id !== copy.id)) ||
+        (section && (!stillOnPage() || sectionBefore !== signature(section.children)))) {
       throw new Error("Existing page layout changed. Review before retrying.");
     }
     const label = identifier && !plan.name.includes(identifier) ? identifier + " · " : "";

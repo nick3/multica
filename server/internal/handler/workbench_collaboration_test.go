@@ -223,7 +223,10 @@ func TestWorkbenchCollaboration(t *testing.T) {
 		t.Fatal("woke before all results")
 	}
 	const link = "https://www.figma.com/design/exampleFile/?node-id="
+	// This product has no registered files or pages.
+	cfg.autoCopy = scopedCopy
 	scope(two, productDecisionRequest{Edition: "school", School: "North", Page: link + "2-3", Frame: link + "3-5"})
+	testutil.Call(t, h.WorkbenchDesignFile, request(two, "/api/workbench/design-file", nil)).Want(200)
 	delivery.ID, delivery.Message = secondTask, "Analysis verified against snapshot"
 	act(two, delivery, 409)
 	create := func(project string, want int) string {
@@ -241,7 +244,26 @@ func TestWorkbenchCollaboration(t *testing.T) {
 	cleanupAutopilotChildIssue(t, child)
 	finish(two)
 	designRun := expect(child, designer)
+	var auto struct {
+		File, Page  string
+		SourceFrame string `json:"source_frame"`
+		SamePage    bool   `json:"same_page"`
+	}
+	testutil.Call(t, h.WorkbenchDraft, request(designRun, "/api/workbench/draft", nil)).Want(200).JSON(&auto)
+	if auto.File != "exampleFile" || auto.Page != "2:3" || auto.SourceFrame != "3:5" || !auto.SamePage || readWorkbenchCard(t, h, child)["waiting_draft"] != false {
+		t.Fatal("unregistered page was not bound to the current design")
+	}
+	cfg.autoCopy = registeredCopy
 	testutil.Call(t, h.WorkbenchDraft, request(designRun, "/api/workbench/draft", nil)).Want(403)
+	cfg.autoCopy = scopedCopy
+	// A competing product registration must invalidate access immediately.
+	p := cfg.products[parseUUID(first)]
+	p.Designs = []workbenchDesign{{File: "exampleFile", Page: "9:1", Edition: "standard"}}
+	cfg.products[parseUUID(first)] = p
+	testutil.Call(t, h.WorkbenchDraft, request(designRun, "/api/workbench/draft", nil)).Want(403)
+	p.Designs = nil
+	cfg.products[parseUUID(first)] = p
+	testutil.Call(t, h.WorkbenchDraft, request(designRun, "/api/workbench/draft", nil)).Want(200)
 	card := readWorkbenchCard(t, h, secondTask)
 	grant := map[string]any{"id": secondTask, "revision": card["revision"], "link": link + "5-6", "scope": card["product_scope"]}
 	testutil.Call(t, h.SetWorkbenchDraft, request(owner, "/api/workbench/draft", grant)).Want(200)

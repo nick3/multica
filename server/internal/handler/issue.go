@@ -4611,7 +4611,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to resolve project workflow")
 		return
 	}
-	if err := h.checkWorkbenchHandoff(r, prevIssue, &params, callerRun, handoff, touchedType || touchedID); err != nil {
+	if err := h.checkWorkbenchHandoff(r, prevIssue, &params, callerRun, handoff, touchedType || touchedID, len(rawFields) == 1 && req.Status != nil); err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -5601,7 +5601,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 				skip(issueID, identifier, "workflow_rejected", err.Error())
 				continue
 			}
-			if err := h.checkWorkbenchHandoff(r, prevIssue, &params, callerRun, handoff, batchTouchedType || batchTouchedID); err != nil {
+			if err := h.checkWorkbenchHandoff(r, prevIssue, &params, callerRun, handoff, batchTouchedType || batchTouchedID, false); err != nil {
 				skip(issueID, identifier, "workflow_rejected", err.Error())
 				continue
 			}

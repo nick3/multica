@@ -20,6 +20,7 @@ import (
 // Multica. Import rights belong to one run-only automation and its owner.
 type PersonalWorkbench struct {
 	writeback    bool
+	autoCopy     string
 	password     *ownerPassword
 	yunxiao      *yunxiaoStore
 	workspace    pgtype.UUID
@@ -119,6 +120,7 @@ func NewPersonalWorkbench(origin string) *PersonalWorkbench {
 			leads[p.Lead] = true
 		}
 		cfg.organization, cfg.products = intake.Organization, products
+		cfg.autoCopy = os.Getenv("MULTICA_WORKBENCH_AUTO_COPY")
 	}
 	cfg.pilot, cfg.director = intake.Pilot, intake.Director
 	if cfg.organization != "" {

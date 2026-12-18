@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -66,6 +67,16 @@ func (h *Handler) checkProductReviews(ctx context.Context, q *db.Queries, issue 
 	if err != nil {
 		return errors.New("cannot verify child review")
 	}
+	// A completed design from before the owner returned the request is
+	// historical evidence, not approval for the revised deliverable.
+	var returned *time.Time
+	if scope.Frame != "" {
+		var err error
+		returned, err = h.lastReviewReturn(ctx, issue)
+		if err != nil {
+			return errors.New("cannot verify the current review round")
+		}
+	}
 	reviewed := false
 	for _, child := range children {
 		// Prior input versions remain attached for history only.
@@ -75,7 +86,7 @@ func (h *Handler) checkProductReviews(ctx context.Context, q *db.Queries, issue 
 		if child.WorkspaceID != issue.WorkspaceID || issuestatus.Category(ctx, q, child.WorkspaceID, child.Status) != issuestatus.CategoryDone {
 			return errors.New("all subtasks must pass review before handoff")
 		}
-		if child.ProjectID == issue.ProjectID && scopeText(child) == scopeText(issue) && child.Status == "done" {
+		if child.ProjectID == issue.ProjectID && scopeText(child) == scopeText(issue) && child.Status == "done" && (returned == nil || child.CreatedAt.Time.After(*returned)) {
 			reviewed = true
 		}
 	}
@@ -199,4 +210,12 @@ func (h *Handler) finishProduct(ctx context.Context, q *db.Queries, issue db.Iss
 	params := workbenchStatus(branch, "done")
 	params.SourceTaskID = task.ID
 	return updateIssueStoppingWakeups(ctx, q, params)
+}
+
+func (h *Handler) lastReviewReturn(ctx context.Context, issue db.Issue) (*time.Time, error) {
+	var returned *time.Time
+	err := h.DB.QueryRow(ctx, `SELECT max(created_at) FROM activity_log
+			WHERE workspace_id=$1 AND issue_id=$2 AND action='status_changed'
+			AND details->>'from' IN ('in_review','done') AND details->>'to'='in_progress'`, issue.WorkspaceID, issue.ID).Scan(&returned)
+	return returned, err
 }

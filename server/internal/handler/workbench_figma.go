@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,34 @@ import (
 )
 
 const draftKey = "workbench.draft"
+const draftPolicyKey = "workbench.draft_policy"
+const registeredCopy = "registered"
+
+const scopedCopy = "scoped"
+
+// The product lead binds one page and frame for the current source version.
+// Configured product, school and edition boundaries apply in both modes.
+// Recompute the grant on every use, including after a policy change.
+func (cfg *PersonalWorkbench) automaticGrant(issue db.Issue, scope productScope) (string, string) {
+	product, exists := cfg.products[issue.ProjectID]
+	if !exists || (cfg.autoCopy != registeredCopy && cfg.autoCopy != scopedCopy) ||
+		scope.Project != uuidToString(issue.ProjectID) || scope.Version <= 0 ||
+		!filePathRE.MatchString("/design/"+scope.File) || strings.Contains(scope.File, "/") ||
+		!pageIDRE.MatchString(scope.Frame) || !pageIDRE.MatchString(scope.Page) || scope.Frame == scope.Page ||
+		!validEdition(scope.Edition, scope.School) || !cfg.schoolMatches(issue, scope) || !cfg.matchesDesign(scope, scope.Page, false) {
+		return "", ""
+	}
+	grant := fmt.Sprintf("%d/%s/%s/copy/%s", scope.Version, scope.File, scope.Page, scope.Frame)
+	for _, d := range product.Designs {
+		if d.File == scope.File && d.Page == scope.Page {
+			return grant, registeredCopy
+		}
+	}
+	if cfg.autoCopy == scopedCopy {
+		return grant, scopedCopy
+	}
+	return "", ""
+}
 
 var filePathRE = regexp.MustCompile(`^/design/([a-zA-Z0-9_-]{8,80})(?:/[^/]*)?/?$`)
 var pageIDRE = regexp.MustCompile(`^[0-9]{1,15}:[0-9]{1,15}$`)
@@ -37,8 +66,30 @@ func draftTarget(link string) (string, string, bool) {
 	return parts[1], page, pageIDRE.MatchString(page)
 }
 
-// Only an owner in the web app can authorize a page for this particular
-// version. Strip share parameters. A later source revision voids the grant.
+// Persist the grant and its provenance under the same issue lock. Avoid
+// no-op updates: a revision change also wakes a waiting designer.
+func saveDraftGrant(ctx context.Context, q *db.Queries, row db.Issue, grant, policy string) error {
+	meta := parseIssueMetadata(row.Metadata)
+	for _, field := range []struct{ key, value string }{{draftKey, grant}, {draftPolicyKey, policy}} {
+		var err error
+		if field.value == "" {
+			if meta[field.key] == nil {
+				continue
+			}
+			_, err = q.DeleteIssueMetadataKey(ctx, db.DeleteIssueMetadataKeyParams{ID: row.ID, WorkspaceID: row.WorkspaceID, Key: field.key})
+		} else if meta[field.key] != field.value {
+			raw, _ := json.Marshal(field.value)
+			_, err = q.SetIssueMetadataKey(ctx, db.SetIssueMetadataKeyParams{ID: row.ID, WorkspaceID: row.WorkspaceID, Key: field.key, Value: raw})
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Only the owner can override or revoke a draft grant. Revocation survives
+// scope edits so that a lead cannot re-enable access by changing a reason.
 func (h *Handler) SetWorkbenchDraft(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !h.workbenchOwnerAction(r) {
@@ -90,20 +141,11 @@ func (h *Handler) SetWorkbenchDraft(w http.ResponseWriter, r *http.Request) {
 				key += "/copy/" + decision.Frame
 			}
 		}
-		current := parseIssueMetadata(row.Metadata)[draftKey]
+		policy := ""
 		if link == "" {
-			if current == nil {
-				return row, nil
-			}
-			_, err = q.DeleteIssueMetadataKey(ctx, db.DeleteIssueMetadataKeyParams{ID: row.ID, WorkspaceID: row.WorkspaceID, Key: draftKey})
-		} else {
-			if current == key {
-				return row, nil
-			}
-			raw, _ := json.Marshal(key)
-			_, err = q.SetIssueMetadataKey(ctx, db.SetIssueMetadataKeyParams{ID: row.ID, WorkspaceID: row.WorkspaceID, Key: draftKey, Value: raw})
+			key, policy = "", "revoked"
 		}
-		if err != nil {
+		if err := saveDraftGrant(ctx, q, row, key, policy); err != nil {
 			return row, err
 		}
 		return q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: row.ID, WorkspaceID: row.WorkspaceID})
@@ -126,7 +168,7 @@ func (h *Handler) SetWorkbenchDraft(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) WorkbenchDraft(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	deny := func() {
-		writeError(w, 403, "need an active design assignment and the owner's draft page for this version")
+		writeError(w, 403, "need an active design assignment and a draft grant for this version")
 	}
 	cfg := h.Workbench
 	ctx := r.Context()
@@ -185,7 +227,18 @@ func (h *Handler) WorkbenchDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 func (cfg *PersonalWorkbench) authorizedDesign(root db.Issue, source sourceState) (string, string, productScope, bool) {
-	grant, _ := parseIssueMetadata(root.Metadata)[draftKey].(string)
+	meta := parseIssueMetadata(root.Metadata)
+	grant, _ := meta[draftKey].(string)
+	if policy, exists := meta[draftPolicyKey]; exists {
+		decision, ok := cfg.productDecision(root, source)
+		if !ok || (policy != registeredCopy && policy != scopedCopy) || grant == "" {
+			return "", "", productScope{}, false
+		}
+		if expected, _ := cfg.automaticGrant(root, decision); grant != expected {
+			return "", "", productScope{}, false
+		}
+		return decision.File, decision.Page, decision, true
+	}
 	parts := strings.Split(grant, "/")
 	if source.Key == "" || source.paused() || (len(parts) != 3 && len(parts) != 5) || parts[0] != strconv.FormatInt(source.Version, 10) || !pageIDRE.MatchString(parts[2]) {
 		return "", "", productScope{}, false
@@ -207,7 +260,7 @@ func (cfg *PersonalWorkbench) authorizedDesign(root db.Issue, source sourceState
 	return parts[1], parts[2], decision, true
 }
 
-// Let the lead inspect an owner-confirmed school file for this assignment
+// Let the lead inspect the authorized source file for this assignment
 // without adding that file to any agent's permanent access list.
 func (h *Handler) WorkbenchDesignFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -221,7 +274,7 @@ func (h *Handler) WorkbenchDesignFile(w http.ResponseWriter, r *http.Request) {
 	}
 	file, _, _, ok := h.Workbench.authorizedDesign(root, source)
 	if !ok {
-		writeError(w, 403, "confirm this edition's design file on the request first")
+		writeError(w, 403, "record the current design scope and check its draft grant first")
 		return
 	}
 	writeJSON(w, 200, map[string]string{"file": file})

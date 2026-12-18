@@ -135,6 +135,51 @@ func TestWorkbenchWritebackConfirmation(t *testing.T) {
 		t.Fatal("staging must not publish")
 	}
 	in.Rev = next.Rev
+	dbfx.Insert(t, "activity_log", testutil.Cols{"workspace_id": testWorkspaceID, "issue_id": uuidToString(id), "actor_type": "agent", "actor_id": pm, "action": "status_changed", "details": `{"from":"in_review","to":"in_progress"}`})
+	if post(false) != 409 {
+		t.Fatal("accepted a stale draft after rework")
+	}
+	fresh, err := h.reviewJournal(t.Context(), row, src)
+	if err != nil || fresh.ReviewRound == 0 || fresh.Delivery != nil || fresh.Rev == in.Rev {
+		t.Fatal("old delivery remains eligible for publication")
+	}
+	in.Rev = fresh.Rev
+	if post(false) != 200 {
+		t.Fatal("cannot stage a new delivery")
+	}
+	staged, err := h.reviewJournal(t.Context(), row, src)
+	if err != nil || staged.Delivery == nil {
+		t.Fatal("missing delivery")
+	}
+	staged.Result = "pending"
+	if err = cfg.yunxiao.persist(id, &staged); err != nil {
+		t.Fatal(err)
+	}
+	dbfx.Insert(t, "activity_log", testutil.Cols{"workspace_id": testWorkspaceID, "issue_id": uuidToString(id), "actor_type": "agent", "actor_id": pm, "action": "status_changed", "details": `{"from":"done","to":"in_progress"}`})
+	if pending, err := h.reviewJournal(t.Context(), row, src); err != nil || pending.Result != "pending" {
+		t.Fatal("replayed uncertain send")
+	}
+	staged.Result = "sent"
+	if err = cfg.yunxiao.persist(id, &staged); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := h.reviewJournal(t.Context(), row, src)
+	if err != nil || reopened.Delivery != nil || reopened.Result != "" || len(reopened.Published) != 1 || reopened.Published[0].Delivery.Text != in.Draft.Text {
+		t.Fatal("missing previous receipt")
+	}
+	in.Rev = reopened.Rev
+	if post(false) != 409 {
+		t.Fatal("reused published delivery")
+	}
+	in.Draft.Text = "Additional screens"
+	if post(false) != 200 {
+		t.Fatal("cannot stage supplement")
+	}
+	latest, err := h.reviewJournal(t.Context(), row, src)
+	if err != nil || len(latest.Published) != 1 || latest.Delivery == nil || latest.Result != "" {
+		t.Fatal("lost supplement")
+	}
+	in.Rev = latest.Rev
 	in.Action = "clear"
 	b.User.ID = "replacement"
 	if err := cfg.yunxiao.save(b); err != nil {

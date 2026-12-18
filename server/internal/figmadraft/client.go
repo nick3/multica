@@ -1,5 +1,5 @@
-// Package figmadraft exposes scoped Figma reads and a single declarative
-// design operation. It never executes JavaScript supplied by an agent.
+// Package figmadraft exposes scoped Figma reads and declarative
+// design operations. It never executes JavaScript supplied by an agent.
 package figmadraft
 
 import (
@@ -36,6 +36,7 @@ type scope struct {
 }
 
 type freshCopy struct {
+	Repair    *labelRepair
 	Task      string
 	Grant     grant
 	Key, Name string
@@ -46,6 +47,7 @@ type freshCopy struct {
 // after comparing the page inventory, marker and cloned subtree. The model
 // cannot submit a receipt or select its location.
 type copyReceipt struct {
+	Repair    *labelRepair
 	ID        string
 	Grant     grant
 	Name, Key string
@@ -147,7 +149,7 @@ func (c *Client) destination(file, node string) (grant, error) {
 	}
 	api := cli.NewAPIClient(c.scope.Server, c.scope.Workspace, token)
 	if err := api.GetJSON(c.ctx, "/api/workbench/draft", &dest); err != nil || dest.File != file || !nodePattern.MatchString(dest.Page) || dest.Version <= 0 || dest.Revision <= 0 || uuid.Validate(dest.Issue) != nil {
-		return grant{}, errors.New("ask the owner to select a draft page on the latest parent request")
+		return grant{}, errors.New("refresh the parent scope and check the current version, target and draft grant")
 	}
 	if dest.SamePage != (dest.Page == dest.SourcePage) || (dest.SamePage && dest.SourceFrame == "") || (dest.SourceFrame != "" && (dest.SourceFrame != node || !nodePattern.MatchString(dest.SourcePage))) {
 		return grant{}, errors.New("use the exact source frame for the approved edition")
@@ -156,6 +158,7 @@ func (c *Client) destination(file, node string) (grant, error) {
 }
 
 type edit struct {
+	Align      string            `json:"align,omitempty"`
 	Node       string            `json:"node"`
 	Text       *string           `json:"text,omitempty"`
 	Visible    *bool             `json:"visible,omitempty"`
@@ -169,10 +172,11 @@ type edit struct {
 }
 
 type input struct {
-	File  string `json:"file"`
-	Node  string `json:"node"`
-	Name  string `json:"name,omitempty"`
-	Edits []edit `json:"edits,omitempty"`
+	File   string `json:"file"`
+	Node   string `json:"node"`
+	Name   string `json:"name,omitempty"`
+	Edits  []edit `json:"edits,omitempty"`
+	Layout string `json:"layout,omitempty"`
 }
 
 func draftCode(dest grant, in input) (string, error) {
@@ -198,6 +202,9 @@ func planCode(dest grant, in input, createOnly bool, editKey string) (string, er
 		return "", errors.New("provide a short draft name and 1 to 100 changes")
 	}
 	for _, change := range in.Edits {
+		if change.Align != "" {
+			return "", errors.New("alignment requires an operator-approved label repair")
+		}
 		if !nodePattern.MatchString(change.Node) || (change.Into != "" && (!change.Duplicate || !nodePattern.MatchString(change.Into))) {
 			return "", errors.New("use source layer IDs; only duplicates can be moved into another frame")
 		}
@@ -236,7 +243,7 @@ func (c *Client) recoverCopy(id string) (freshCopy, bool) {
 	if err != nil || json.Unmarshal(data, &r) != nil || id != r.ID || !r.Grant.SamePage || r.Grant.SourcePage != r.Grant.Page || r.Grant.SourceFrame == id || !nodePattern.MatchString(r.Grant.SourceFrame) || r.Key != copyKey(r.Grant, input{Node: r.Grant.SourceFrame, File: r.Grant.File, Name: r.Name}) {
 		return freshCopy{}, false
 	}
-	f := freshCopy{Task: os.Getenv("MULTICA_TASK_ID"), Grant: r.Grant, Key: r.Key, Name: r.Name, Nodes: map[string]bool{}}
+	f := freshCopy{Repair: r.Repair, Task: os.Getenv("MULTICA_TASK_ID"), Grant: r.Grant, Key: r.Key, Name: r.Name, Nodes: map[string]bool{}}
 	for _, node := range r.Nodes {
 		if node == r.Grant.SourceFrame || !nodePattern.MatchString(node) {
 			return freshCopy{}, false
@@ -280,13 +287,16 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 	case "figma_screenshot":
 		method = "get_screenshot"
 		args["maxDimension"] = 1920
-	case "figma_draft", "figma_create_copy", "figma_edit_copy":
+	case "figma_draft", "figma_create_copy", "figma_edit_copy", "figma_create_flow":
 		if !c.scope.Drafts {
 			return nil, errors.New("this connection is read-only")
 		}
 		method = "use_figma"
 	default:
 		return nil, errors.New("unsupported design operation")
+	}
+	if in.Layout != "" && name != "figma_create_flow" {
+		return nil, errors.New("layout is for flow screens only")
 	}
 	var dest grant
 	var copyInfo freshCopy
@@ -321,13 +331,29 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 		if name == "figma_edit_copy" && (dest.File != copyInfo.Grant.File || dest.SourcePage != copyInfo.Grant.SourcePage || dest.Issue != copyInfo.Grant.Issue || dest.Version != copyInfo.Grant.Version || dest.Page != copyInfo.Grant.Page || dest.SourceFrame != copyInfo.Grant.SourceFrame) {
 			return nil, errors.New("copy authorization changed")
 		}
-		code, err := planCode(dest, in, name == "figma_create_copy", copyInfo.Key)
+		var code string
+		if name == "figma_create_flow" {
+			code, err = flowCode(dest, in)
+		} else if copyInfo.Repair != nil {
+			code, err = copyInfo.Repair.code(dest, copyInfo, in)
+		} else {
+			code, err = planCode(dest, in, name == "figma_create_copy", copyInfo.Key)
+		}
 		if err != nil {
 			return nil, err
 		}
 		args = map[string]any{"fileKey": in.File, "code": code, "skillNames": "figma-use,figma-generate-design", "description": "Create an editable copy on the approved draft page and check changed layers."}
+		if name == "figma_create_flow" {
+			args["description"] = "Create editable workflow screens on empty space on the authorized page, leaving existing designs intact."
+		}
 	} else if !c.apps.Tools["figma."+method].Annotations.ReadOnlyHint {
 		return nil, errors.New("expected a read-only Figma tool")
+	}
+	if copyInfo.Repair != nil {
+		args["description"] = "Right-align only the approved label on the returned design copy, preserving its text, size and right edge."
+		if os.Rename(c.receiptPath, c.receiptPath+".claimed") != nil {
+			return nil, errors.New("label correction already claimed")
+		}
 	}
 	args["sessionId"] = c.sessionID
 	res, err := c.apps.Call("figma."+method, args)
@@ -373,7 +399,7 @@ func (c *Client) Call(name string, raw json.RawMessage) (any, error) {
 		return map[string]any{"id": result.ID, "page": result.Page, "reused": result.Reused, "editable": c.copies[result.ID].Task != ""}, nil
 	}
 	if name == "figma_edit_copy" {
-		if _, local := c.copies[in.Node]; !local && c.receiptPath != "" {
+		if _, local := c.copies[in.Node]; !local && c.receiptPath != "" && copyInfo.Repair == nil {
 			_ = os.Rename(c.receiptPath, c.receiptPath+".used")
 		}
 		delete(c.copies, in.Node)

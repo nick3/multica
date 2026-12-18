@@ -35,17 +35,26 @@ type yxImage struct {
 
 // One encrypted journal per assignment. This opt-in workbench uses a single
 // server and the same lock for account changes, approval and automatic writes.
-type yxJournal struct {
-	Account  string   `json:"account"`
-	Version  int64    `json:"version"`
-	Remote   int64    `json:"remote"`
-	Rev      string   `json:"rev"`
-	Start    string   `json:"start"`
-	Result   string   `json:"result"`
+type yxReceipt struct {
+	Round    int64    `json:"round"`
 	Last     string   `json:"last"`
-	Error    string   `json:"error"`
-	Proposal *yxDraft `json:"proposal"`
-	Delivery *yxDraft `json:"delivery"`
+	Remote   int64    `json:"remote"`
+	Delivery *yxDraft `json:"delivery,omitempty"`
+}
+
+type yxJournal struct {
+	Published   []yxReceipt `json:"published,omitempty"`
+	ReviewRound int64       `json:"review_round,omitempty"`
+	Account     string      `json:"account"`
+	Version     int64       `json:"version"`
+	Remote      int64       `json:"remote"`
+	Rev         string      `json:"rev"`
+	Start       string      `json:"start"`
+	Result      string      `json:"result"`
+	Last        string      `json:"last"`
+	Error       string      `json:"error"`
+	Proposal    *yxDraft    `json:"proposal"`
+	Delivery    *yxDraft    `json:"delivery"`
 }
 type yxInput struct {
 	Issue   string   `json:"issue"`
@@ -81,6 +90,44 @@ func (s *yunxiaoStore) journal(id pgtype.UUID, src sourceState) (yxJournal, erro
 	}
 	return yxJournal{Account: src.Account, Version: src.Version, Remote: src.Version, Rev: fmt.Sprintf("%x", sha256.Sum256([]byte(src.Key+"/"+src.Account+fmt.Sprint(src.Version))))}, nil
 }
+
+// The input version can stay unchanged across several rounds of owner
+// feedback. Fence both staged deliveries and open approval forms by round.
+// Keep dispatch receipts and unrelated proposals. Called under the store lock.
+func (h *Handler) reviewJournal(ctx context.Context, issue db.Issue, src sourceState) (yxJournal, error) {
+	s := h.Workbench.yunxiao
+	j, err := s.journal(issue.ID, src)
+	if err != nil || (j.Result != "" && j.Result != "sent") {
+		return j, err
+	}
+	returned, err := h.lastReviewReturn(ctx, issue)
+	if err != nil || returned == nil || returned.UnixMicro() <= j.ReviewRound {
+		return j, err
+	}
+	// Keep every confirmed receipt. Only a new post-acceptance round
+	// can stage a supplement. Never retry a pending or uncertain send.
+	if j.Result == "sent" {
+		var reopened bool
+		err = h.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM activity_log
+			WHERE workspace_id=$1 AND issue_id=$2 AND action='status_changed'
+			AND details->>'from'='done' AND details->>'to'='in_progress'
+			AND created_at > to_timestamp($3::double precision / 1000000))`,
+			issue.WorkspaceID, issue.ID, j.ReviewRound).Scan(&reopened)
+		if err != nil || !reopened {
+			return j, err
+		}
+		j.Published = append(j.Published, yxReceipt{Round: j.ReviewRound, Last: j.Last, Remote: j.Remote, Delivery: j.Delivery})
+		j.Result = ""
+	}
+	j.ReviewRound = returned.UnixMicro()
+	j.Delivery = nil
+	if j.Proposal != nil && j.Proposal.Kind == "delivery" {
+		j.Proposal = nil
+	}
+	err = s.persist(issue.ID, &j)
+	return j, err
+}
+
 func (s *yunxiaoStore) persist(id pgtype.UUID, j *yxJournal) error {
 	j.Rev = uuid.NewString()
 	data, err := json.Marshal(j)
@@ -322,7 +369,7 @@ func (h *Handler) WorkbenchYunxiaoWriteback(w http.ResponseWriter, r *http.Reque
 	if !h.requireProjectVisible(w, r, uuidToString(cfg.workspace), issue.ProjectID, 404, "project not found") {
 		return
 	}
-	j, err := s.journal(id, src)
+	j, err := h.reviewJournal(ctx, issue, src)
 	if err != nil {
 		writeError(w, 503, "check writeback storage")
 		return
@@ -342,6 +389,22 @@ func (h *Handler) WorkbenchYunxiaoWriteback(w http.ResponseWriter, r *http.Reque
 	if in.Version != src.Version || !proposal && in.Rev != j.Rev {
 		writeError(w, 409, "refresh the current draft")
 		return
+	}
+	if in.Action == "propose" || in.Action == "save" || in.Action == "confirm" {
+		candidate := in.Draft
+		if in.Action == "confirm" {
+			candidate = j.Proposal
+		}
+		if !candidate.validate() {
+			writeError(w, 400, "check text and Figma frame")
+			return
+		}
+		for _, old := range j.Published {
+			if old.Delivery != nil && *candidate == *old.Delivery {
+				writeError(w, 409, "this delivery was already published")
+				return
+			}
+		}
 	}
 	var send *yxDraft
 	switch in.Action {
@@ -443,7 +506,7 @@ func (h *Handler) yxTransition(r *http.Request, before string, row db.Issue) {
 		if err != nil || current != src || issue.Status != row.Status {
 			return
 		}
-		j, err := s.journal(issue.ID, src)
+		j, err := h.reviewJournal(ctx, issue, src)
 		if err != nil {
 			slog.Warn("check Yunxiao journal", "issue", uuidToString(issue.ID))
 			return
@@ -455,7 +518,7 @@ func (h *Handler) yxTransition(r *http.Request, before string, row db.Issue) {
 			}
 			d.Kind = "start"
 		} else {
-			if j.Result != "" {
+			if j.Result != "" || (j.ReviewRound != 0 && j.Delivery == nil) {
 				return
 			}
 			d = yxDraft{Kind: "delivery", Text: os.Getenv("MULTICA_YUNXIAO_ACCEPT_TEXT")}

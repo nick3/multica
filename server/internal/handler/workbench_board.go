@@ -86,15 +86,27 @@ WITH projects AS MATERIALIZED (
                  t.created_at DESC, t.id DESC LIMIT 1
     ) q ON true
     LEFT JOIN LATERAL (
+        -- The UI can reply at the root while an agent replies several levels
+        -- down. Keep deleted ancestors for linkage, but never count their text.
+        WITH RECURSIVE thread(id,root_id) AS (
+            SELECT c.id,c.id FROM comment c
+            WHERE c.workspace_id=$1 AND c.issue_id=i.id AND c.parent_id IS NULL
+            UNION ALL
+            SELECT c.id,t.root_id FROM thread t JOIN comment c ON c.parent_id=t.id
+            WHERE c.workspace_id=$1 AND c.issue_id=i.id
+        ), answers AS (
+            SELECT t.root_id,max(reply.created_at) AS answered_at
+            FROM thread t JOIN comment reply ON reply.id=t.id
+            WHERE reply.author_type='member' AND reply.author_id=$2 AND reply.deleted_at IS NULL
+            GROUP BY t.root_id
+        )
         SELECT c.id,c.content FROM comment c
+        LEFT JOIN thread t ON t.id=c.id
+        LEFT JOIN answers a ON a.root_id=t.root_id
         WHERE c.workspace_id=$1 AND c.issue_id=i.id AND c.author_type='agent'
-          AND c.resolved_at IS NULL AND c.deleted_at IS NULL
+          AND c.resolved_at IS NULL AND c.deleted_at IS NULL AND c.question_answered_at IS NULL
           AND strpos(c.content,'(mention://member/' || $2::uuid::text || ')')>0
-          AND NOT EXISTS (
-              SELECT 1 FROM comment reply WHERE reply.workspace_id=$1 AND reply.issue_id=i.id
-                AND reply.parent_id=COALESCE(c.parent_id,c.id) AND reply.author_type='member'
-                AND reply.author_id=$2 AND reply.deleted_at IS NULL AND reply.created_at>c.created_at
-          )
+          AND (a.answered_at IS NULL OR a.answered_at<=c.created_at)
         ORDER BY c.created_at DESC, c.id DESC LIMIT 1
     ) question ON true
 ), automations AS (

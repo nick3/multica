@@ -214,7 +214,7 @@ func TestWorkbenchBindExistingIssue(t *testing.T) {
 	if card["question"] != "Which version?" || card["source"] != "org/existing" || card["version"] != float64(101) || len(card["source_hash"].(string)) != 64 {
 		t.Fatal("missing original question or source URL")
 	}
-	for _, key := range []string{scopeKey, sourceName, sourceKey, sourceSpace, sourceObserved, sourceVersion, sourceAvailability, draftKey} {
+	for _, key := range []string{scopeKey, sourceName, sourceKey, sourceSpace, sourceObserved, sourceVersion, sourceAvailability, draftKey, draftPolicyKey} {
 		req := workbenchRequest(t, "/api/issues/"+id+"/metadata/"+key, map[string]any{"value": "replaced"})
 		req = withURLParam(withURLParam(req, "id", id), "key", key)
 		testutil.Call(t, h.SetIssueMetadataKey, req).Want(403)
@@ -288,7 +288,7 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	bind(design, "agent", ux, review, "")
 	bind(review, "agent", pm, "done", design)
 	bind(report, "agent", director, "in_review", "todo")
-	bind("in_review", "member", testUserID, "", "")
+	bind("in_review", "member", testUserID, "done", "in_progress")
 	create := func(agentID, taskID, title, state, parent string) string {
 		t.Helper()
 		data := map[string]any{"title": title, "status": state}
@@ -490,13 +490,55 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	shared := start(plain, pm, "in_progress")
 	agentUpdateIssue(t, plain, pm, shared, map[string]any{"status": report}).Want(409)
 	standard := productDecisionRequest{ID: plain, Version: 100, Revision: currentRevision(plain), Edition: "standard", Reason: "Reusable filtering for all customers"}
+	const fig = "https://www.figma.com/design/exampleFile/?node-id="
+	checkGrant := func(id, want string) {
+		t.Helper()
+		row, err := h.Queries.GetIssueInWorkspace(t.Context(), db.GetIssueInWorkspaceParams{ID: parseUUID(id), WorkspaceID: h.Workbench.workspace})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := parseIssueMetadata(row.Metadata)[draftKey].(string)
+		if got != want {
+			t.Errorf("expected grant %q, got %q", want, got)
+		}
+	}
+	standard.Page, standard.Frame = fig+"2-1", fig+"3-5"
+	scopeCall(shared, pm, standard, 200)
+	checkGrant(plain, "")
+	h.Workbench.autoCopy = registeredCopy
+	standard.Page = fig + "8-1"
+	standard.Revision = currentRevision(plain)
+	scopeCall(shared, pm, standard, 200)
+	checkGrant(plain, "")
+	h.Workbench.autoCopy = scopedCopy
+	standard.Revision = currentRevision(plain)
+	scopeCall(shared, pm, standard, 200)
+	checkGrant(plain, "100/exampleFile/8:1/copy/3:5")
+	standard.Page = fig + "8-2"
+	standard.Revision = currentRevision(plain)
+	scopeCall(shared, pm, standard, 200)
+	checkGrant(plain, "100/exampleFile/8:2/copy/3:5")
+	standard.Page = fig + "2-1"
+	standard.Revision = currentRevision(plain)
+	scopeCall(shared, pm, standard, 200)
+	scopeCall(shared, pm, standard, 200)
+	checkGrant(plain, "100/exampleFile/2:1/copy/3:5")
+	testutil.Call(t, h.SetWorkbenchDraft, workbenchRequest(t, "/api/workbench/draft", map[string]any{
+		"id": plain, "revision": currentRevision(plain), "link": "",
+	})).Want(200)
+	standard.Revision = currentRevision(plain)
+	standard.Page = fig + "8-2"
+	standard.Reason = "Changed page after revocation"
+	scopeCall(shared, pm, standard, 200)
+	checkGrant(plain, "")
+	standard.Page, standard.Frame = "", ""
+	standard.Revision = currentRevision(plain)
 	scopeCall(shared, pm, standard, 200)
 	scopeCall(shared, pm, standard, 200)
 	move(plain, pm, shared, report)
 	plan := start(root, pm, "in_progress")
 	checkSource(plan, pm, 200)
 	checkSource(plan, ux, 403)
-	const fig = "https://www.figma.com/design/exampleFile/?node-id="
 	decision := productDecisionRequest{ID: root, Version: 99, Revision: currentRevision(root), Edition: "school", School: "North", Reason: "Local review process", Page: fig + "2-2", Frame: fig + "3-4"}
 	scopeCall(plan, pm, decision, 409)
 	decision.Version = 100
@@ -512,6 +554,28 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	scopeCall(plan, pm, decision, 409)
 	decision.Page = fig + "2-2"
 	scopeCall(plan, pm, decision, 200)
+	checkGrant(root, "100/exampleFile/2:2/copy/3:4")
+	registered, err := h.Queries.GetIssueInWorkspace(t.Context(), db.GetIssueInWorkspaceParams{ID: parseUUID(root), WorkspaceID: h.Workbench.workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyAuto := func(observed int64, want bool) {
+		t.Helper()
+		_, _, _, ok := h.Workbench.authorizedDesign(registered, sourceState{Key: "org/source-1", Version: 100, Observed: observed})
+		if ok != want {
+			t.Fatalf("automatic grant valid = %v, want %v", ok, want)
+		}
+	}
+	verifyAuto(100, true)
+	verifyAuto(101, false)
+	h.Workbench.autoCopy = ""
+	verifyAuto(100, false)
+	h.Workbench.autoCopy = registeredCopy
+	pages := h.Workbench.products[parseUUID(project)].Designs
+	pages[1].School = "Other"
+	verifyAuto(100, false)
+	pages[1].School = "North"
+	verifyAuto(100, true)
 	scope, ok := readWorkbenchCard(t, h, root)["product_scope"].(string)
 	var stored productScope
 	if !ok || json.Unmarshal([]byte(scope), &stored) != nil || stored.School != "North" || stored.Frame != "3:4" {
@@ -519,6 +583,9 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	}
 	agentUpdateIssue(t, root, pm, plan, map[string]any{"status": report}).Want(409)
 	child := create(pm, plan, "Simulated design", design, root)
+	if readWorkbenchCard(t, h, child)["waiting_draft"] != false {
+		t.Error("registered design still waits for a grant")
+	}
 	if readWorkbenchCard(t, h, child)["product_scope"] != scope {
 		t.Fatal("design lost the selected edition")
 	}
@@ -645,4 +712,79 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 		t.Fatal("did not return to human")
 	}
 	t.Log("human review reached after one rejection and one child acceptance")
+
+	// The HTTP test handler has no production activity listener.
+	record := func(details string) {
+		dbfx.Insert(t, "activity_log", testutil.Cols{"workspace_id": testWorkspaceID, "issue_id": root, "actor_type": "agent", "actor_id": director, "action": "status_changed", "details": details})
+	}
+	record(`{"from":"summary","to":"in_review"}`)
+	feedback := func(agent string) string {
+		t.Helper()
+		postCommentForTriggerPreviewTest(t, root, map[string]any{"content": "[@Agent](mention://agent/" + agent + ") Please revise the layout."})
+		task, _ := claimTaskByRuntimeForTest(t, runtimeID)
+		if task == nil {
+			t.Fatal("expected a comment run")
+		}
+		begin(task.ID)
+		return task.ID
+	}
+	back := map[string]any{"status": "in_progress"}
+	designerReply := feedback(ux)
+	agentUpdateIssue(t, root, ux, designerReply, back).Want(409)
+	finish(designerReply)
+	stale := feedback(pm)
+	record(`{"from":"summary","to":"in_review"}`)
+	agentUpdateIssue(t, root, pm, stale, back).Want(409)
+	finish(stale)
+	reply := feedback(director)
+	agentUpdateIssue(t, root, director, reply, map[string]any{"status": "done"}).Want(409)
+	agentUpdateIssue(t, root, director, reply, map[string]any{"status": "in_progress", "title": "not allowed"}).Want(409)
+	agentUpdateIssue(t, root, director, reply, back).Want(200)
+	finish(reply)
+	record(`{"from":"in_review","to":"in_progress"}`)
+	rework := start(root, pm, "in_progress")
+	agentUpdateIssue(t, root, pm, rework, map[string]any{"status": report}).Want(409)
+	revised := create(pm, rework, "Revised draft", design, root)
+	if revised == child {
+		t.Fatal("reused an old review")
+	}
+	finish(rework)
+	move(revised, ux, start(revised, ux, design), review)
+	move(revised, pm, start(revised, pm, review), "done")
+	move(root, pm, start(root, pm, "in_progress"), report)
+	move(root, director, start(root, director, report), "in_review")
+	record(`{"from":"summary","to":"in_review"}`)
+	pmReply := feedback(pm)
+	agentUpdateIssue(t, root, pm, pmReply, back).Want(200)
+	finish(pmReply)
+	finish(start(root, pm, "in_progress"))
+
+	// Owner reports an omitted deliverable after the initial acceptance.
+	dbfx.Exec(t, `UPDATE issue SET status='done',assignee_type='member',assignee_id=$2 WHERE id=$1`, root, testUserID)
+	record(`{"from":"in_review","to":"done"}`)
+	late := feedback(director)
+	agentUpdateIssue(t, root, director, late, map[string]any{"status": "in_progress", "suppress_run": true}).Want(409)
+	agentUpdateIssue(t, root, director, late, back).Want(200)
+	finish(late)
+	record(`{"from":"done","to":"in_progress"}`)
+	supplement := start(root, pm, "in_progress")
+	agentUpdateIssue(t, root, pm, supplement, map[string]any{"status": report}).Want(409)
+	finish(supplement)
+	dbfx.Exec(t, `UPDATE issue SET status='done',assignee_type='member',assignee_id=$2 WHERE id=$1`, root, testUserID)
+	record(`{"from":"in_review","to":"done"}`)
+	delegateRun := feedback(director)
+	source, err := h.Queries.GetAgentTask(t.Context(), parseUUID(delegateRun))
+	if err != nil {
+		t.Fatal(err)
+	}
+	postAgentComment(t, root, director, delegateRun, map[string]any{"parent_id": uuidToString(source.TriggerCommentID), "content": "[@PM](mention://agent/" + pm + ") Complete missing views."})
+	finish(delegateRun)
+	delegated, _ := claimTaskByRuntimeForTest(t, runtimeID)
+	if delegated == nil {
+		t.Fatal("no delegated run")
+	}
+	begin(delegated.ID)
+	agentUpdateIssue(t, root, pm, delegated.ID, back).Want(200)
+	finish(delegated.ID)
+	finish(start(root, pm, "in_progress"))
 }

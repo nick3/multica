@@ -103,7 +103,7 @@ func (h *Handler) existingWorkbenchChild(w http.ResponseWriter, r *http.Request,
 // Scope the guard to imported requests, product tasks and their designs. An agent
 // follows the published project workflow. A model output, stopped run or
 // cancelled child cannot substitute for an independent review.
-func (h *Handler) checkWorkbenchHandoff(r *http.Request, prev db.Issue, params *db.UpdateIssueParams, run *db.AgentTaskQueue, hand *workflowHandoff, touched bool) error {
+func (h *Handler) checkWorkbenchHandoff(r *http.Request, prev db.Issue, params *db.UpdateIssueParams, run *db.AgentTaskQueue, hand *workflowHandoff, touched, statusOnly bool) error {
 	cfg := h.Workbench
 	if cfg == nil || prev.WorkspaceID != cfg.workspace {
 		return nil
@@ -163,6 +163,12 @@ func (h *Handler) checkWorkbenchHandoff(r *http.Request, prev db.Issue, params *
 				params.ExpectedRevision = pgtype.Int8{Int64: prev.Revision, Valid: true}
 			}
 		}
+		return nil
+	}
+	// A reply to the owner's review can initiate rework, never acceptance.
+	if statusOnly && !coordinating && !touched && !reparented && !source.paused() && assigned &&
+		h.ownerReviewReturn(r, prev, run, hand, product.Lead) {
+		params.ExpectedRevision = pgtype.Int8{Int64: prev.Revision, Valid: true}
 		return nil
 	}
 	if !cfg.currentRun(r, prev, run) || touched || reparented {
@@ -250,4 +256,63 @@ func (h *Handler) checkProductTransition(r *http.Request, branch db.Issue, param
 		params.ExpectedRevision = pgtype.Int8{Int64: branch.Revision, Valid: true}
 	}
 	return nil
+}
+
+// Only the director or the product lead handling the owner's current feedback
+// can return a single-product request. Do not relax currentRun: it also guards
+// source access, draft grants, delegation and final delivery.
+func (h *Handler) ownerReviewReturn(r *http.Request, issue db.Issue, run *db.AgentTaskQueue, hand *workflowHandoff, lead pgtype.UUID) bool {
+	cfg := h.Workbench
+	if issue.ParentIssueID.Valid || (issue.Status != "in_review" && issue.Status != "done") || issue.AssigneeType.String != "member" || issue.AssigneeID != cfg.owner ||
+		hand == nil || hand.step.StatusKey != "in_progress" || hand.step.Handler.Type != issueworkflow.HandlerAgent ||
+		hand.step.Handler.ID != uuidToString(lead) || hand.project.LeadID != lead || hand.project.LeadType.String != "agent" ||
+		hand.project.ArchivedAt.Valid || hand.project.Visibility != "private" || !lead.Valid {
+		return false
+	}
+	// A missing deliverable reported after acceptance follows the same
+	// return route as feedback during review. Never reopen a child.
+	review, ok := hand.def.Step("in_review")
+	if !ok || (issue.Status == "done" && review.NextStatusKey != "done") || review.BackStatusKey != hand.step.StatusKey || review.Handler.Type != "member" || review.Handler.ID != uuidToString(cfg.owner) {
+		return false
+	}
+	if run == nil || run.IssueID != issue.ID || run.Status != "running" || run.WorkflowStep.String != issue.Status ||
+		!run.TriggerCommentID.Valid || run.OriginatorUserID != cfg.owner ||
+		(run.AgentID != lead && run.AgentID != cfg.director) || r.Header.Get("X-Actor-Source") != "task_token" ||
+		r.Header.Get("X-Agent-ID") != uuidToString(run.AgentID) {
+		return false
+	}
+	// A director can also hand the owner's message directly to the PM.
+	// Check the actual parent and originating run, not quoted instructions.
+	trigger := run.TriggerCommentID
+	if run.OriginatorSource.String == "delegation" && run.AgentID == lead {
+		var parent pgtype.UUID
+		err := h.DB.QueryRow(r.Context(), `
+			SELECT c.parent_id FROM comment c JOIN agent_task_queue t ON t.id=c.source_task_id
+			WHERE c.id=$1 AND c.workspace_id=$2 AND c.issue_id=$3 AND c.author_type='agent'
+			AND c.author_id=$4 AND c.deleted_at IS NULL AND c.updated_at <= $5
+			AND t.issue_id=c.issue_id AND t.agent_id=c.author_id AND t.originator_user_id=$6
+			AND t.trigger_comment_id=c.parent_id AND t.originator_source='direct_human'`,
+			trigger, cfg.workspace, issue.ID, cfg.director, run.CreatedAt, cfg.owner).Scan(&parent)
+		if err != nil || !parent.Valid {
+			return false
+		}
+		trigger = parent
+	} else if run.OriginatorSource.String != "direct_human" {
+		return false
+	}
+	// A previous round's comment, unrelated reply, later correction or deleted
+	// trigger cannot be replayed as a new request for changes.
+	var current bool
+	err := h.DB.QueryRow(r.Context(), `
+		WITH latest AS (
+			SELECT * FROM comment WHERE workspace_id=$1 AND issue_id=$2 AND author_type='member'
+			AND author_id=$3 AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1
+		)
+		SELECT EXISTS (SELECT 1 FROM latest c WHERE c.id=$4 AND c.type='comment'
+			AND c.source_task_id IS NULL AND c.via_plugin_id IS NULL AND c.actor_source IS NULL
+			AND c.updated_at <= $5 AND c.created_at > (
+				SELECT created_at FROM activity_log WHERE workspace_id=$1 AND issue_id=$2
+				AND action='status_changed' ORDER BY created_at DESC,id DESC LIMIT 1
+			))`, cfg.workspace, issue.ID, cfg.owner, trigger, run.CreatedAt).Scan(&current)
+	return err == nil && current
 }
