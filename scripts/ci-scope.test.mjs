@@ -120,7 +120,6 @@ test("PR-side E2E skips excluded non-server directories while keeping server, da
   for (const files of [
     ["server/internal/daemon/gc.go"],
     ["server/internal/daemon/processtree/controller_unix.go"],
-    ["server/internal/cli/config.go"],
     ["server/internal/testutil/ddl_guard_test.go"],
     ["server/cmd/multica/cmd_auth.go"],
     ["server/cmd/backfill_codex_usage_cache/main.go"],
@@ -138,6 +137,8 @@ test("PR-side E2E skips excluded non-server directories while keeping server, da
   }
 
   for (const files of [
+    // The server imports the CLI client through the Yunxiao integration.
+    ["server/internal/cli/config.go"],
     ["server/internal/daemonws/hub.go"],
     ["server/internal/handler/issue.go"],
     ["server/pkg/agent/agent.go"],

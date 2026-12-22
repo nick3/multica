@@ -1,6 +1,5 @@
 [
   "server/internal/daemon/**",
-  "server/internal/cli/**",
   "server/internal/testutil/**",
   "server/internal/delegatedrecoverybackfill/**",
   "server/internal/issueactivitybackfill/**",
