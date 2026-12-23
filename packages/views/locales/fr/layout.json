@@ -85,6 +85,7 @@
     "accepted": "Accepté dans Multica",
     "handedOff": "Transmis au responsable du projet",
     "checkDispatch": "Attribution enregistrée. Vérifiez l’exécution dans la tâche.",
+    "ownerSessionError": "Vérifiez la connexion et le jumelage du poste ou utilisez la version web.",
     "handoffError": "Transmission à confirmer. Vérifiez la tâche avant de réessayer.",
     "reviewSource": "Vérifiez la nouvelle version dans le tableau de bord.",
     "recheck": "Utiliser cette réponse pour la nouvelle version",

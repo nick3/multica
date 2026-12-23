@@ -19,6 +19,7 @@ import (
 // The board uses the same workspace, issues and run history as the rest of
 // Multica. Import rights belong to one run-only automation and its owner.
 type PersonalWorkbench struct {
+	desktop      *desktopVerifier
 	writeback    bool
 	autoCopy     string
 	password     *ownerPassword
@@ -66,6 +67,7 @@ func NewPersonalWorkbench(origin string) *PersonalWorkbench {
 		return nil
 	}
 	cfg := &PersonalWorkbench{owner: owner, workspace: workspace, origin: origin}
+	cfg.desktop = newDesktopVerifier(os.Getenv("MULTICA_WORKBENCH_DESKTOP_PUBLIC_KEY"))
 	cfg.initPassword(os.Getenv("MULTICA_OWNER_PASSWORD_DIR"))
 	raw := os.Getenv("MULTICA_WORKBENCH_INTAKE")
 	if raw == "" {
@@ -143,7 +145,8 @@ func (h *Handler) hasWorkbenchAccess(r *http.Request) bool {
 func (h *Handler) workbenchOwnerAction(r *http.Request) bool {
 	_, fromCookie := sessionTokenFromRequest(r)
 	kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	return fromCookie && h.hasWorkbenchAccess(r) && r.Header.Get("Origin") == h.Workbench.origin &&
+	paired, _ := r.Context().Value(desktopProofKey{}).(bool)
+	return h.hasWorkbenchAccess(r) && ((fromCookie && r.Header.Get("Origin") == h.Workbench.origin) || (!fromCookie && paired)) &&
 		r.Header.Get("X-Workbench-Request") == "1" && err == nil && kind == "application/json"
 }
 

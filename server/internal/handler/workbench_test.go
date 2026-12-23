@@ -146,7 +146,9 @@ func TestWorkbenchSourceVersion(t *testing.T) {
 	if retry := submit(in, 200); retry.Revision != third.Revision {
 		t.Fatal("out-of-order delivery changed a newer version")
 	}
-	acknowledge(first.ID, third.Revision, 201, 200)
+	desktopAck := workbenchRequest(t, "/api/workbench/acknowledge", map[string]any{"id": first.ID, "revision": third.Revision, "version": 201})
+	signDesktopFixture(t, h, desktopAck)
+	testutil.Call(t, h.VerifyWorkbenchDesktop(http.HandlerFunc(h.AcknowledgeWorkbenchSource)).ServeHTTP, desktopAck).Want(200)
 	acknowledge(first.ID, third.Revision, 201, 409)
 	card := readWorkbenchCard(t, h, first.ID)
 	if card["version"] != float64(201) || card["observed"] != float64(201) || card["status"] != "backlog" {
@@ -787,4 +789,12 @@ func TestWorkbenchAutomationHandoffs(t *testing.T) {
 	agentUpdateIssue(t, root, pm, delegated.ID, back).Want(200)
 	finish(delegated.ID)
 	finish(start(root, pm, "in_progress"))
+	desktopReturn := workbenchRequest(t, "/api/issues/"+plain, map[string]any{"expected_revision": currentRevision(plain), "status": "in_progress", "handoff_note": "Review feedback", "description": "Updated scope"})
+	desktopReturn.Method = "PUT"
+	signDesktopFixture(t, h, desktopReturn)
+	testutil.Call(t, h.VerifyWorkbenchDesktop(http.HandlerFunc(h.UpdateIssue)).ServeHTTP, withURLParam(desktopReturn, "id", plain)).Want(200)
+	if status, kind, id := issueStatusAndAssignee(t, plain); status != "in_progress" || kind != "agent" || id != pm || pendingTaskCountForAgentIssue(t, plain, pm) != 1 {
+		t.Fatal("desktop return did not queue one PM run")
+	}
+	finish(start(plain, pm, "in_progress"))
 }

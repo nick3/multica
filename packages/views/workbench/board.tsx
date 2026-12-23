@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ApiError } from "@multica/core/api";
 import { toast } from "sonner";
 import { issueRouteRef, useWorkspacePaths } from "@multica/core/paths";
 import {
@@ -34,7 +35,10 @@ function SourceChange({ row, wsId, offline }: { row: WorkGroup; wsId: string; of
   const action = useMutation({
     mutationFn: acknowledgeSource,
     onSettled: () => client.invalidateQueries({ queryKey: workbenchKeys(wsId) }),
-    onError: () => toast.error(t(($) => $.workbench.changed)),
+    onError: (error) => {
+      const denied = error instanceof ApiError && (error.status === 401 || error.status === 403);
+      toast.error(denied ? t(($) => $.workbench.ownerSessionError) : t(($) => $.workbench.changed));
+    },
   });
   return (
     <div className="relative flex flex-wrap items-center gap-2 border-t pt-2 text-caption text-muted-foreground">

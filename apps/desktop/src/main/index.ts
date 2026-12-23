@@ -31,6 +31,7 @@ import { installContextMenu } from "./context-menu";
 import { devToolbarPreferencesPath, installDevToolbarToggle } from "./dev-toolbar-toggle";
 import { handleAppShortcut } from "./keyboard-shortcuts";
 import { installNavigationGestures } from "./navigation-gestures";
+import { loadWorkbenchSigner } from "./workbench-proof";
 import { installNavigationGuard } from "./navigation-guard";
 import { installWindowForegroundEvents, windowForeground } from "./window-foreground";
 import {
@@ -669,10 +670,22 @@ function createMainWindow(saved: WindowState = {}): BrowserWindow {
 
   // Strip Origin header from WebSocket upgrade requests so the server's
   // origin whitelist doesn't reject connections from localhost dev origins.
+  const signer = app.isPackaged
+    ? loadWorkbenchSigner(join(app.getPath("appData"), "Multica", "workbench-device.json"))
+    : undefined;
+  const entry = pathToFileURL(join(__dirname, "../renderer/index.html")).href;
   window.webContents.session.webRequest.onBeforeSendHeaders(
-    { urls: ["wss://*/*", "ws://*/*"] },
+    { urls: ["wss://*/*", "ws://*/*", "https://*/api/workbench/*", "https://*/api/issues/*"] },
     (details, callback) => {
-      delete details.requestHeaders["Origin"];
+      if (details.url.startsWith("ws:") || details.url.startsWith("wss:")) {
+        delete details.requestHeaders["Origin"];
+      } else if (signer) {
+        try {
+          signer(details, entry);
+        } catch {
+          // A frame can disappear while its request is in flight.
+        }
+      }
       callback({ requestHeaders: details.requestHeaders });
     },
   );

@@ -85,6 +85,7 @@
     "accepted": "Multica에서 승인했습니다",
     "handedOff": "프로젝트 담당자에게 전달했습니다",
     "checkDispatch": "할당했습니다. 작업에서 실행 상태를 확인하세요.",
+    "ownerSessionError": "로그인 및 데스크톱 연결을 확인하거나 웹에서 제출하세요.",
     "handoffError": "전달 결과를 확인할 수 없습니다. 최신 작업을 확인한 후 다시 시도하세요.",
     "reviewSource": "먼저 작업대에서 원본의 최신 버전을 확인하세요.",
     "recheck": "이 답변을 새 버전에 적용",

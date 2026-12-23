@@ -85,6 +85,7 @@
     "accepted": "Aceito no Multica",
     "handedOff": "Enviado ao responsável pelo projeto",
     "checkDispatch": "Atribuição salva. Confira a execução na tarefa.",
+    "ownerSessionError": "Confira o login e o pareamento do computador ou use a versão web.",
     "handoffError": "Entrega pendente de confirmação. Confira a tarefa antes de tentar novamente.",
     "reviewSource": "Confira a origem atualizada no painel.",
     "recheck": "Usar esta resposta na nova versão",

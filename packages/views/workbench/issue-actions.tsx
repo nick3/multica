@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ApiError } from "@multica/core/api";
 import { toast } from "sonner";
 import { issueKeys } from "@multica/core/issues/queries";
 import type { Issue } from "@multica/core/types";
@@ -45,7 +46,10 @@ export function WorkbenchIssueActions({ issue }: { issue: Issue }) {
       if (result === "checkDispatch") toast.warning(t(($) => $.workbench.checkDispatch));
       else toast.success(t(($) => $.workbench[result]));
     },
-    onError: () => toast.error(t(($) => $.workbench.handoffError)),
+    onError: (error) => {
+      const denied = error instanceof ApiError && (error.status === 401 || error.status === 403);
+      toast.error(denied ? t(($) => $.workbench.ownerSessionError) : t(($) => $.workbench.handoffError));
+    },
     onSettled: refresh,
   });
   if (!access.data?.enabled || access.isError || wsId !== issue.workspace_id) return null;

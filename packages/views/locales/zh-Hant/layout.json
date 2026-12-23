@@ -85,6 +85,7 @@
     "accepted": "已在 Multica 驗收",
     "handedOff": "已交給產品經理",
     "checkDispatch": "已指派，請在任務中核對執行情況。",
+    "ownerSessionError": "請檢查工作台登入與桌面版配對，或改用網頁版提交。",
     "handoffError": "交接結果待確認，請核對最新任務再重試。",
     "reviewSource": "請先在工作台核對雲效的最新版本。",
     "recheck": "將答覆用於新版",

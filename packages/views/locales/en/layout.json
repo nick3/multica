@@ -85,6 +85,7 @@
     "accepted": "Accepted in Multica",
     "handedOff": "Handed off to the project lead",
     "checkDispatch": "Assignment saved. Check the run in this issue.",
+    "ownerSessionError": "Check your workbench sign-in and desktop pairing, or submit on the web.",
     "handoffError": "Handoff unconfirmed. Check the latest issue before retrying.",
     "reviewSource": "Check the latest source in your workbench first.",
     "recheck": "Use this reply for the new version",
